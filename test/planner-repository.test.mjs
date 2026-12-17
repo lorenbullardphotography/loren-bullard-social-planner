@@ -150,3 +150,24 @@ test("health() returns a safe service-unavailable result instead of throwing whe
   assert.equal(result.available, false);
   assert.equal(result.rowSchemaReady, false);
 });
+
+test("listRecentlyDeleted returns the data of recently soft-deleted assets and ideas", async () => {
+  const statements = [];
+  function sql(strings, ...values) {
+    const text = strings.join("?");
+    statements.push({ text, values });
+    if (/FROM planner_assets/.test(text)) return Promise.resolve([{ data: { id: "a1", image: "https://x.public.blob.vercel-storage.com/planner/a.jpg" } }]);
+    if (/FROM planner_ideas/.test(text)) return Promise.resolve([{ data: { id: "i1" } }]);
+    return Promise.resolve([]);
+  }
+  const repository = createPlannerRepository({ sql, workspaceId: "default" });
+
+  const result = await repository.listRecentlyDeleted({ days: 30 });
+
+  assert.deepEqual(result, { assets: [{ id: "a1", image: "https://x.public.blob.vercel-storage.com/planner/a.jpg" }], ideas: [{ id: "i1" }] });
+  const assetQuery = statements.find(item => /FROM planner_assets/.test(item.text));
+  const ideaQuery = statements.find(item => /FROM planner_ideas/.test(item.text));
+  assert.match(assetQuery.text, /deleted_at IS NOT NULL/);
+  assert.match(ideaQuery.text, /deleted_at IS NOT NULL/);
+  assert.ok(assetQuery.values.includes(30), "the day window is a query parameter");
+});

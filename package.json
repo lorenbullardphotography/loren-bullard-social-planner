@@ -6,7 +6,8 @@
   "scripts": {
     "start": "node server.mjs",
     "dev": "node server.mjs",
-    "backfill:thumbs": "node --env-file=.env scripts/backfill-thumbnails.mjs"
+    "backfill:thumbs": "node --env-file=.env scripts/backfill-thumbnails.mjs",
+    "audit:blobs": "node --env-file=.env scripts/audit-orphaned-blobs.mjs"
   },
   "dependencies": {
     "@vercel/blob": "^2.0.0",

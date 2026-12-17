@@ -5,6 +5,8 @@ import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { createUsageCache } from "./lib/blob-usage-cache.mjs";
 import { thumbUrlFor } from "./lib/thumbnail-urls.mjs";
+import { extractBlobPathnames } from "./lib/storage-cleanup.mjs";
+import { createStorageCleanup, listAllBlobs } from "./lib/storage-cleanup-service.mjs";
 import { dataDir, deleteStored, getDatabaseClient, hasDirectDatabase, readStored, readStoredField, readStoredIds, storageMode, writeStored, writeStoredField } from "./lib/store.mjs";
 import { applyWorkflowAutomations, normalizeWorkflowAutomations } from "./lib/workflow-automations.mjs";
 import { createPlannerRepository } from "./lib/planner-repository.mjs";
@@ -544,6 +546,86 @@ async function deleteBlobUrl(url) {
     console.error("Blob cleanup failed:", error.message);
   }
 }
+
+// Every Vercel Blob URL a post uses: main image, carousel images and reel cover.
+export function postBlobUrls(post) {
+  const candidates = [post?.image, ...(Array.isArray(post?.images) ? post.images : []), post?.coverImage];
+  const urls = candidates.filter(value => typeof value === "string" && value.includes(".blob.vercel-storage.com"));
+  return [...new Set(urls)];
+}
+
+// What the storage cleanup screen needs to know is "in use". Live = every
+// active asset/idea/setting/team record (all statuses, to be safe); posted =
+// published posts held in the legacy document; held = items deleted in the
+// last 30 days, which Undo can still bring back.
+const CLEANUP_UNDO_GRACE_DAYS = 30;
+export async function readStorageReferences() {
+  const planner = await readPlanner();
+  const postedPosts = planner.posts.filter(post => post.status === "posted");
+  const plannerService = await getPlannerReadService();
+  // A database is configured but row storage is not active here: this
+  // environment would compare against stale legacy data and think every
+  // newer picture is unused. Fail closed.
+  if (hasDirectDatabase() && !plannerService) throw new Error("Safety check: the planner's row storage is not active in this environment.");
+  let livePosts = planner.posts.filter(post => post.status !== "posted");
+  let scratch = planner.scratch;
+  let settings = planner.settings;
+  let heldRefs = new Set();
+  if (plannerService) {
+    const repository = await getPlannerRepository();
+    livePosts = await repository.listActiveAssets();
+    scratch = await repository.listActiveIdeas();
+    settings = await repository.getSettings();
+    heldRefs = extractBlobPathnames(await repository.listRecentlyDeleted({ days: CLEANUP_UNDO_GRACE_DAYS }));
+  }
+  return {
+    liveRefs: extractBlobPathnames({ livePosts, scratch, settings, team: planner.team }),
+    postedRefs: extractBlobPathnames(postedPosts),
+    heldRefs
+  };
+}
+
+// Published posts keep their caption, date and details; only the stored
+// pictures are removed from them.
+export async function clearPostedPictures(pathnames, actor) {
+  return withPlannerMutation(() => clearPostedPicturesNow(pathnames, actor));
+}
+async function clearPostedPicturesNow(pathnames, actor) {
+  const planner = await readPlanner();
+  const matches = url => [...extractBlobPathnames(url)].some(pathname => pathnames.has(pathname));
+  let changed = 0;
+  planner.posts = planner.posts.map(post => {
+    if (post.status !== "posted" || !postBlobUrls(post).some(matches)) return post;
+    changed++;
+    return {
+      ...post,
+      image: matches(post.image || "") ? "" : post.image,
+      images: (post.images || []).filter(url => !matches(url)),
+      coverImage: matches(post.coverImage || "") ? "" : post.coverImage
+    };
+  });
+  if (!changed) return 0;
+  addActivity(planner, `${actor?.name || "Someone"} removed stored pictures from ${changed} posted ${changed === 1 ? "post" : "posts"}`);
+  await writePlanner(planner);
+  return changed;
+}
+
+// Deleting is irreversible, so only the real production deployment may do it
+// (a laptop or preview that shares the store token cannot see production's
+// data). STORAGE_CLEANUP_ENABLED=true opts another environment in on purpose.
+export function storageCleanupAllowed(env = process.env) {
+  if (!env.BLOB_READ_WRITE_TOKEN) return false;
+  return env.VERCEL_ENV === "production" || env.STORAGE_CLEANUP_ENABLED === "true";
+}
+
+const storageCleanup = createStorageCleanup({
+  configured: storageCleanupAllowed,
+  listBlobs: async () => listAllBlobs(await blobClient()),
+  deleteBlobs: async urls => { await (await blobClient()).del(urls); },
+  readReferences: readStorageReferences,
+  clearPostedPictures,
+  onChanged: () => blobUsageTracker.invalidate()
+});
 
 export function instagramConnectionError(error) {
   const requiresReconnect = Number(error?.details?.error?.code) === 190;
@@ -1403,10 +1485,10 @@ export async function handleRequest(req, res) {
         return sendJson(res, 409, { error: "This planner changed in another browser. Refresh to review the latest version before saving.", planner });
       }
       const rollbackSnapshot = plannerSnapshot(planner);
-      const previousUrls = new Set(planner.posts.map(post => post.image).filter(Boolean));
+      const previousUrls = new Set(planner.posts.flatMap(postBlobUrls));
       planner.posts = Array.isArray(body.posts) ? body.posts.map(post => normalizePost({ ...post, updatedBy: body?.actor?.name || post.updatedBy })) : planner.posts;
       planner.scratch = Array.isArray(body.scratch) ? body.scratch.map(entry => normalizeScratchEntry({ ...entry, updatedBy: body?.actor?.name || entry.updatedBy })) : planner.scratch;
-      const nextUrls = new Set(planner.posts.map(post => post.image).filter(Boolean));
+      const nextUrls = new Set(planner.posts.flatMap(postBlobUrls));
       await Promise.all([...previousUrls].filter(url => !nextUrls.has(url)).map(deleteBlobUrl));
       planner.settings = normalizeSettings(body.settings || planner.settings);
       const automationChanges = applyWorkflowAutomations(planner, planner.settings.workflowAutomations);
@@ -1537,16 +1619,20 @@ export async function handleRequest(req, res) {
       console.log("Instagram sync session present:", Boolean(session.access_token));
       if (!session.access_token) return sendJson(res, 401, {error:"Instagram is not connected yet."});
       const body = await readBody(req);
-      const planner = await readPlanner();
-      const rollbackSnapshot = plannerSnapshot(planner);
+      // Fetch from Instagram first, then read-merge-write the planner in one
+      // short serialized step, so a change made while we waited on Instagram
+      // (for example clearing posted pictures) is not overwritten.
       const [profile, media] = await Promise.all([
         getInstagramProfile(session.access_token),
         getInstagramMedia(session.access_token)
       ]);
-      upsertTeamMember(planner, body.actor);
-      mergeInstagramPosts(planner, media, body?.actor?.name || "Instagram sync");
-      addActivity(planner, `${body?.actor?.name || "Team"} synced Instagram`);
-      const saved = await writePlanner(planner);
+      const saved = await withPlannerMutation(async () => {
+        const planner = await readPlanner();
+        upsertTeamMember(planner, body.actor);
+        mergeInstagramPosts(planner, media, body?.actor?.name || "Instagram sync");
+        addActivity(planner, `${body?.actor?.name || "Team"} synced Instagram`);
+        return writePlanner(planner);
+      });
       await writeSession({...session, last_synced_at: new Date().toISOString()});
       return sendJson(res, 200, { profile, mediaCount: media.length, planner: saved });
     }
@@ -1744,6 +1830,20 @@ export async function handleRequest(req, res) {
         if (!["EROFS", "EACCES", "ENOENT"].includes(error.code)) throw error;
         return sendJson(res, 201, { url: body.data, kind: mime.startsWith("video/") ? "video" : "image", storage: "planner" });
       }
+    }
+
+    if (url.pathname === "/api/storage/cleanup" && req.method === "GET") {
+      if (!account) return sendJson(res, 401, { error: "Please sign in to the planner." });
+      return sendJson(res, 200, await storageCleanup.scan({}));
+    }
+
+    if (url.pathname === "/api/storage/cleanup" && req.method === "POST") {
+      if (!account) return sendJson(res, 401, { error: "Please sign in to the planner." });
+      const body = await readBody(req);
+      if (!["leftovers", "posted"].includes(body?.category)) return sendJson(res, 400, { error: "Unknown category." });
+      if (!Array.isArray(body?.ids)) return sendJson(res, 400, { error: "ids must be a list." });
+      if (body.ids.length > 2000) return sendJson(res, 400, { error: "Too many items at once." });
+      return sendJson(res, 200, await storageCleanup.clean({ category: body.category, ids: body.ids, actor: account }));
     }
 
     if (url.pathname === "/api/storage/usage" && req.method === "GET") {
