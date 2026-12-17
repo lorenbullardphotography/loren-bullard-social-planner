@@ -209,7 +209,7 @@ function userFromSession(req, users) {
   return user && sessionVersionOf(user) === version ? user : null;
 }
 function setAccountCookie(res, user) {
-  const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
+  const secure = IS_PRODUCTION ? "; Secure" : "";
   res.setHeader("Set-Cookie", `planner_session=${encodeURIComponent(createAccountSession(user))}; HttpOnly; SameSite=Lax; Path=/${secure}; Max-Age=${ACCOUNT_SESSION_DAYS * 86400}`);
 }
 function clearAccountCookie(res) {
@@ -252,20 +252,25 @@ function redirect(res, location) {
   res.writeHead(302, { Location: location });
   res.end();
 }
+// Errors carrying a status are safe to show to the caller; anything else is a
+// server fault whose details stay in the logs.
+function clientError(status, message) {
+  return Object.assign(new Error(message), { status, clientSafe: true });
+}
 function readBody(req) {
   return new Promise((resolve, reject) => {
     let raw = "";
     req.on("data", chunk => {
       raw += chunk;
       if (raw.length > 45 * 1024 * 1024) {
-        reject(new Error("Request body is too large."));
+        reject(clientError(413, "Request body is too large."));
         req.destroy();
       }
     });
     req.on("end", () => {
       if (!raw) return resolve({});
       try { resolve(JSON.parse(raw)); }
-      catch { reject(new Error("Invalid JSON body.")); }
+      catch { reject(clientError(400, "Invalid JSON body.")); }
     });
     req.on("error", reject);
   });
@@ -289,7 +294,7 @@ function isAuthenticated(req) {
 function setAuthCookie(res, token) {
   const issued = String(Date.now());
   const signature = crypto.createHmac("sha256", AUTH_SECRET).update(issued).digest("hex");
-  const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
+  const secure = IS_PRODUCTION ? "; Secure" : "";
   res.setHeader("Set-Cookie", `planner_auth=${encodeURIComponent(`${issued}.${signature}`)}; HttpOnly; SameSite=Lax; Path=/${secure}; Max-Age=1209600`);
 }
 function clearAuthCookie(res) {
@@ -2113,7 +2118,9 @@ export async function handleRequest(req, res) {
     res.writeHead(200, {"Content-Type":contentType(file)});
     fs.createReadStream(file).pipe(res);
   } catch (e) {
-    sendJson(res, 500, {error:e.message || "Server error"});
+    if (e?.clientSafe) return sendJson(res, e.status || 400, { error: e.message });
+    console.error("Unhandled request error:", e?.stack || e);
+    sendJson(res, 500, { error: "Something went wrong on the server. Please try again." });
   }
 }
 

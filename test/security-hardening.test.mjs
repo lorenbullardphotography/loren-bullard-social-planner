@@ -239,3 +239,24 @@ test("responses carry security headers, and vercel.json mirrors them", async () 
   const configured = Object.fromEntries(vercel.headers.find(entry => entry.source === "/(.*)").headers.map(h => [h.key, h.value]));
   assert.deepEqual(configured, SECURITY_HEADERS);
 });
+
+test("server faults return a generic 500 while bad input gets a specific 4xx", async () => {
+  const admin = await signIn("Loren", "admin");
+  // Malformed JSON is the caller's fault: say so.
+  const req = new EventEmitter();
+  req.method = "POST"; req.url = "/api/team/members"; req.headers = { host: "localhost:8787", cookie: admin };
+  const res = { statusCode: 200, headers: {}, body: "", writeHead(s, h = {}) { this.statusCode = s; this.headers = { ...this.headers, ...h }; }, setHeader(n, v) { this.headers[n.toLowerCase()] = v; }, end(c = "") { this.body += c; } };
+  process.nextTick(() => { req.emit("data", "{not json"); req.emit("end"); });
+  await handleRequest(req, res);
+  assert.equal(res.statusCode, 400);
+  assert.match(res.body, /Invalid JSON/);
+
+  // An internal fault (a request that makes a handler throw) must not leak its message.
+  const broken = new EventEmitter();
+  broken.method = "GET"; broken.url = "/api/auth/me"; broken.headers = { host: "localhost:8787", get cookie() { throw new Error("secret internal detail: /var/data/users.json"); } };
+  const out = { statusCode: 200, headers: {}, body: "", writeHead(s, h = {}) { this.statusCode = s; }, setHeader() {}, end(c = "") { this.body += c; } };
+  const originalError = console.error; console.error = () => {};
+  try { await handleRequest(broken, out); } finally { console.error = originalError; }
+  assert.equal(out.statusCode, 500);
+  assert.doesNotMatch(out.body, /secret internal detail|users\.json/);
+});
