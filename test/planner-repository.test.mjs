@@ -81,8 +81,8 @@ test("ensureSchema is idempotent: calling twice issues the same additive stateme
   assert.deepEqual(sql.statements, firstRun);
   for (const statement of firstRun) {
     assert.ok(
-      /IF NOT EXISTS/.test(statement),
-      `expected every schema statement to be additive (IF NOT EXISTS): ${statement}`
+      /IF NOT EXISTS|ENABLE ROW LEVEL SECURITY/.test(statement),
+      `expected every schema statement to be additive (IF NOT EXISTS / idempotent RLS enable): ${statement}`
     );
   }
 });
