@@ -1,0 +1,153 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { setupIsolatedDataDir } from "./fixtures/isolated-data-dir.mjs";
+
+setupIsolatedDataDir();
+const { handleRequest, isSafeMediaMime, allowedUploadContentType } = await import("../server.mjs");
+
+function call({ method = "GET", url = "/", cookie = "", body = null }) {
+  const req = new EventEmitter();
+  req.method = method;
+  req.url = url;
+  req.headers = { host: "localhost:8787", ...(cookie ? { cookie } : {}) };
+  const res = {
+    statusCode: 200, headers: {}, body: "",
+    writeHead(status, headers = {}) { this.statusCode = status; this.headers = { ...this.headers, ...headers }; },
+    setHeader(name, value) { this.headers[name.toLowerCase()] = value; },
+    end(chunk = "") { this.body += chunk; }
+  };
+  process.nextTick(() => {
+    if (body !== null) req.emit("data", JSON.stringify(body));
+    req.emit("end");
+  });
+  return handleRequest(req, res).then(() => ({ status: res.statusCode, json: res.body ? safeJson(res.body) : null }));
+}
+function safeJson(text) { try { return JSON.parse(text); } catch { return null; } }
+
+async function signIn(login, password) {
+  const req = new EventEmitter();
+  req.method = "POST"; req.url = "/auth/login"; req.headers = { host: "localhost:8787" };
+  const res = { statusCode: 200, headers: {}, body: "", writeHead(s, h = {}) { this.statusCode = s; this.headers = { ...this.headers, ...h }; }, setHeader(n, v) { this.headers[n.toLowerCase()] = v; }, end(c = "") { this.body += c; } };
+  process.nextTick(() => { req.emit("data", JSON.stringify({ login, password })); req.emit("end"); });
+  await handleRequest(req, res);
+  assert.equal(res.statusCode, 200);
+  return res.headers["set-cookie"].split(";")[0];
+}
+
+test("non-admin cannot manage team, reset admin passwords, or self-promote", async () => {
+  const admin = await signIn("Loren", "admin");
+  const created = await call({ method: "POST", url: "/api/team/members", cookie: admin, body: { name: "Intern Ian", role: "Assistant", password: "internpass1" } });
+  assert.equal(created.status, 201);
+  const ian = await signIn("Intern Ian", "internpass1");
+  const members = (await call({ url: "/api/team/members", cookie: ian })).json.members;
+  const loren = members.find(m => m.name === "Loren");
+
+  assert.equal((await call({ method: "POST", url: "/api/team/members", cookie: ian, body: { name: "Evil", role: "Admin", password: "evilpass123" } })).status, 403);
+  assert.equal((await call({ method: "PUT", url: `/api/team/members/${loren.id}`, cookie: ian, body: { name: "Loren", password: "hijacked123" } })).status, 403);
+  assert.equal((await call({ method: "DELETE", url: `/api/team/members/${loren.id}`, cookie: ian })).status, 403);
+
+  const promote = await call({ method: "PUT", url: "/api/auth/profile", cookie: ian, body: { name: "Intern Ian", role: "Admin" } });
+  assert.equal(promote.status, 403);
+  // Updating own name/password without touching the role still works.
+  const rename = await call({ method: "PUT", url: "/api/auth/profile", cookie: ian, body: { name: "Intern Ian", role: "Assistant", password: "newinternpw1" } });
+  assert.equal(rename.status, 200);
+  assert.equal(rename.json.user.role, "Assistant");
+  // Admin password is untouched.
+  await signIn("Loren", "admin");
+});
+
+test("new team members default to a non-admin role", async () => {
+  const admin = await signIn("Loren", "admin");
+  const created = await call({ method: "POST", url: "/api/team/members", cookie: admin, body: { name: "No Role Nora", password: "norolepass1" } });
+  assert.equal(created.status, 201);
+  assert.notEqual(created.json.member.role, "Admin");
+});
+
+test("the last Admin cannot be demoted", async () => {
+  const admin = await signIn("Loren", "admin");
+  const members = (await call({ url: "/api/team/members", cookie: admin })).json.members;
+  for (const m of members.filter(m => m.role === "Admin" && m.name !== "Loren")) {
+    await call({ method: "DELETE", url: `/api/team/members/${m.id}`, cookie: admin });
+  }
+  const demote = await call({ method: "PUT", url: "/api/auth/profile", cookie: admin, body: { name: "Loren", role: "Editor" } });
+  assert.equal(demote.status, 400);
+});
+
+test("SVG and other active-content media types are rejected", async () => {
+  for (const mime of ["image/svg+xml", "IMAGE/SVG+XML", "image/xhtml+xml", "text/html", "application/json"]) {
+    assert.equal(isSafeMediaMime(mime), false, mime);
+    assert.equal(allowedUploadContentType(mime), null, mime);
+  }
+  for (const mime of ["image/jpeg", "image/png", "image/heic", "video/mp4", "video/quicktime"]) {
+    assert.equal(isSafeMediaMime(mime), true, mime);
+  }
+  const admin = await signIn("Loren", "admin");
+  const svg = `data:image/svg+xml;base64,${Buffer.from("<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>").toString("base64")}`;
+  const res = await call({ method: "POST", url: "/api/assets", cookie: admin, body: { data: svg } });
+  assert.equal(res.status, 400);
+});
+
+async function rawCall({ method = "GET", url = "/", cookie = "", body = null }) {
+  const req = new EventEmitter();
+  req.method = method; req.url = url; req.headers = { host: "localhost:8787", ...(cookie ? { cookie } : {}) };
+  const res = { statusCode: 200, headers: {}, body: "", writeHead(s, h = {}) { this.statusCode = s; this.headers = { ...this.headers, ...h }; }, setHeader(n, v) { this.headers[n.toLowerCase()] = v; }, end(c = "") { this.body += c; } };
+  process.nextTick(() => { if (body !== null) req.emit("data", JSON.stringify(body)); req.emit("end"); });
+  await handleRequest(req, res);
+  return res;
+}
+
+test("password change revokes old sessions but keeps the current device signed in", async () => {
+  const admin = await signIn("Loren", "admin");
+  await call({ method: "POST", url: "/api/team/members", cookie: admin, body: { name: "Session Sam", role: "Editor", password: "sessionpw1" } });
+  const stolen = await signIn("Session Sam", "sessionpw1");
+  const device = await signIn("Session Sam", "sessionpw1");
+  assert.equal((await call({ url: "/api/auth/me", cookie: stolen })).status, 200);
+
+  const change = await rawCall({ method: "PUT", url: "/api/auth/profile", cookie: device, body: { name: "Session Sam", password: "sessionpw2" } });
+  assert.equal(change.statusCode, 200);
+  const fresh = change.headers["set-cookie"].split(";")[0];
+
+  assert.equal((await call({ url: "/api/auth/me", cookie: stolen })).status, 401);
+  assert.equal((await call({ url: "/api/auth/me", cookie: device })).status, 401);
+  assert.equal((await call({ url: "/api/auth/me", cookie: fresh })).status, 200);
+});
+
+test("admin resetting a member's password signs that member out everywhere", async () => {
+  const admin = await signIn("Loren", "admin");
+  const created = await call({ method: "POST", url: "/api/team/members", cookie: admin, body: { name: "Reset Rita", role: "Editor", password: "ritapass1" } });
+  const rita = await signIn("Reset Rita", "ritapass1");
+  await call({ method: "PUT", url: `/api/team/members/${created.json.member.id}`, cookie: admin, body: { name: "Reset Rita", password: "ritapass2" } });
+  assert.equal((await call({ url: "/api/auth/me", cookie: rita })).status, 401);
+  assert.equal((await call({ url: "/api/auth/me", cookie: admin })).status, 200);
+});
+
+test("logout invalidates the cookie server-side", async () => {
+  const admin = await signIn("Loren", "admin");
+  await call({ method: "POST", url: "/api/team/members", cookie: admin, body: { name: "Logout Lee", role: "Editor", password: "leepass123" } });
+  const lee = await signIn("Logout Lee", "leepass123");
+  await call({ method: "POST", url: "/auth/logout", cookie: lee });
+  assert.equal((await call({ url: "/api/auth/me", cookie: lee })).status, 401);
+});
+
+test("Instagram connect and disconnect are Admin-only", async () => {
+  const admin = await signIn("Loren", "admin");
+  await call({ method: "POST", url: "/api/team/members", cookie: admin, body: { name: "Insta Ivy", role: "Editor", password: "ivypass123" } });
+  const ivy = await signIn("Insta Ivy", "ivypass123");
+  assert.equal((await call({ method: "POST", url: "/api/instagram/disconnect", cookie: ivy })).status, 403);
+  assert.equal((await call({ method: "POST", url: "/api/instagram/disconnect", cookie: admin })).status, 200);
+  const start = await rawCall({ url: "/auth/instagram", cookie: ivy });
+  assert.equal(start.statusCode, 302);
+  assert.doesNotMatch(start.headers.Location, /instagram\.com\/oauth/);
+});
+
+test("Instagram OAuth state is bound to the user who started it", async () => {
+  const admin = await signIn("Loren", "admin");
+  const other = await call({ method: "POST", url: "/api/team/members", cookie: admin, body: { name: "Admin Two", role: "Admin", password: "admintwo123" } });
+  assert.equal(other.status, 201);
+  const second = await signIn("Admin Two", "admintwo123");
+  // A forged/foreign state must never reach the token exchange.
+  const callback = await rawCall({ url: "/auth/instagram/callback?code=abc&state=1.2.someone-else.deadbeef", cookie: second });
+  assert.match(callback.headers.Location, /meta=error/);
+  assert.match(callback.headers.Location, /state/i);
+});

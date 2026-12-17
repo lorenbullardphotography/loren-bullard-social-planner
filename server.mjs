@@ -85,7 +85,14 @@ const CANVA_CLIENT_SECRET = process.env.CANVA_CLIENT_SECRET || "";
 const CANVA_REDIRECT_URI = process.env.CANVA_REDIRECT_URI || `http://localhost:${PORT}/auth/canva/callback`;
 const API_VERSION = process.env.META_API_VERSION || "v25.0";
 const PLANNER_PASSWORD = process.env.PLANNER_PASSWORD || "";
-const AUTH_SECRET = process.env.AUTH_SECRET || PLANNER_PASSWORD || "planner-development-secret";
+const IS_PRODUCTION = process.env.NODE_ENV === "production" || Boolean(process.env.VERCEL) || Boolean(process.env.RENDER);
+// Session cookies are signed with this secret, so a guessable value lets anyone
+// forge a login. Production must supply a real one; only local development may
+// fall back to a throwaway default (never the shared password).
+if (IS_PRODUCTION && String(process.env.AUTH_SECRET || "").length < 32) {
+  throw new Error("AUTH_SECRET must be set to a random value of at least 32 characters in production (e.g. `openssl rand -hex 32`).");
+}
+const AUTH_SECRET = process.env.AUTH_SECRET || "planner-development-secret";
 // Default assumes Vercel Blob's Hobby (free) plan, whose real cap is 1GB —
 // kept a little under that so this app's own check trips before Vercel's
 // does. Set ASSET_STORAGE_LIMIT_MB explicitly if the account is on a
@@ -110,12 +117,24 @@ async function readUsers() {
 async function writeUsers(users) {
   return writeStored("planner-users", users);
 }
+// The first-run password comes from INITIAL_ADMIN_PASSWORD. Outside production
+// it falls back to "admin" so local development and tests keep working; in
+// production an unset value yields a random password that is printed once.
+function initialAdminPassword() {
+  const configured = String(process.env.INITIAL_ADMIN_PASSWORD || "");
+  if (configured.length >= 8) return configured;
+  if (!IS_PRODUCTION) return "admin";
+  const generated = crypto.randomBytes(12).toString("base64url");
+  console.warn(`First-run admin accounts were created with a generated password: ${generated} — sign in and change it now (set INITIAL_ADMIN_PASSWORD to choose your own).`);
+  return generated;
+}
 async function seedDefaultUsers() {
+  const password = initialAdminPassword();
   const users = DEFAULT_ACCOUNTS.map(account => ({
     id: crypto.randomUUID(),
     name: account.name,
     role: account.role,
-    passwordHash: hashPassword("admin"),
+    passwordHash: hashPassword(password),
     createdAt: new Date().toISOString()
   }));
   await writeUsers(users);
@@ -131,27 +150,36 @@ function passwordMatches(password, stored) {
   const a = Buffer.from(candidate), b = Buffer.from(digest);
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
-function createAccountSession(userId) {
+// The signed cookie carries the user's sessionVersion; bumping it (password or
+// role change, logout) invalidates every cookie issued before that point.
+function sessionVersionOf(user) {
+  return String(Number(user?.sessionVersion) || 0);
+}
+function revokeSessions(user) {
+  user.sessionVersion = (Number(user.sessionVersion) || 0) + 1;
+}
+function createAccountSession(user) {
   const issued = String(Date.now());
-  const payload = `${userId}.${issued}`;
+  const payload = `${user.id}.${issued}.${sessionVersionOf(user)}`;
   const signature = crypto.createHmac("sha256", AUTH_SECRET).update(payload).digest("hex");
   return `${payload}.${signature}`;
 }
 function userFromSession(req, users) {
   const value = readCookies(req).planner_session || "";
   const parts = value.split(".");
-  if (parts.length !== 3) return null;
-  const [userId, issued, signature] = parts;
-  if (!userId || !issued || !signature || Date.now() - Number(issued) > 1000 * 60 * 60 * 24 * ACCOUNT_SESSION_DAYS) return null;
-  const payload = `${userId}.${issued}`;
+  if (parts.length !== 4) return null;
+  const [userId, issued, version, signature] = parts;
+  if (!userId || !issued || !version || !signature || Date.now() - Number(issued) > 1000 * 60 * 60 * 24 * ACCOUNT_SESSION_DAYS) return null;
+  const payload = `${userId}.${issued}.${version}`;
   const expected = crypto.createHmac("sha256", AUTH_SECRET).update(payload).digest("hex");
   const a = Buffer.from(signature), b = Buffer.from(expected);
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
-  return users.find(user => user.id === userId) || null;
+  const user = users.find(item => item.id === userId);
+  return user && sessionVersionOf(user) === version ? user : null;
 }
-function setAccountCookie(res, userId) {
+function setAccountCookie(res, user) {
   const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
-  res.setHeader("Set-Cookie", `planner_session=${encodeURIComponent(createAccountSession(userId))}; HttpOnly; SameSite=Lax; Path=/${secure}; Max-Age=${ACCOUNT_SESSION_DAYS * 86400}`);
+  res.setHeader("Set-Cookie", `planner_session=${encodeURIComponent(createAccountSession(user))}; HttpOnly; SameSite=Lax; Path=/${secure}; Max-Age=${ACCOUNT_SESSION_DAYS * 86400}`);
 }
 function clearAccountCookie(res) {
   res.setHeader("Set-Cookie", "planner_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0");
@@ -241,8 +269,8 @@ function passwordsMatch(candidate) {
   const b = Buffer.from(PLANNER_PASSWORD);
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
-function createOAuthState() {
-  const payload = `${Date.now()}.${crypto.randomBytes(24).toString("hex")}`;
+function createOAuthState(userId) {
+  const payload = `${Date.now()}.${crypto.randomBytes(24).toString("hex")}.${userId}`;
   const signature = crypto.createHmac("sha256", AUTH_SECRET).update(payload).digest("hex");
   return `${payload}.${signature}`;
 }
@@ -266,10 +294,12 @@ async function parseCanvaOAuthState(state) {
   await deleteStored(`canva-oauth-state-${nonce}`);
   return record && Date.now() - Number(record.createdAt || 0) <= 1000 * 60 * 10 ? record : null;
 }
-function isValidOAuthState(state) {
-  const [issued, nonce, signature] = String(state || "").split(".");
-  if (!issued || !nonce || !signature || Date.now() - Number(issued) > 1000 * 60 * 10) return false;
-  const payload = `${issued}.${nonce}`;
+// The state is signed together with the user who started the flow, so a link
+// minted by one account can't be completed in another account's session.
+function isValidOAuthState(state, userId) {
+  const [issued, nonce, stateUser, signature] = String(state || "").split(".");
+  if (!issued || !nonce || !stateUser || !signature || !userId || stateUser !== userId || Date.now() - Number(issued) > 1000 * 60 * 10) return false;
+  const payload = `${issued}.${nonce}.${stateUser}`;
   const expected = crypto.createHmac("sha256", AUTH_SECRET).update(payload).digest("hex");
   const a = Buffer.from(signature);
   const b = Buffer.from(expected);
@@ -501,9 +531,16 @@ function recordBlobUsageDelta(bytes) {
 export function isPlannerUploadPathname(pathname) {
   return typeof pathname === "string" && pathname.startsWith("planner/");
 }
+// Active-content types (SVG and other XML/HTML flavours) can run script when
+// opened directly from our origin, so only plain raster images and video pass.
+export function isSafeMediaMime(mime) {
+  const value = String(mime || "").toLowerCase();
+  if (!value.startsWith("image/") && !value.startsWith("video/")) return false;
+  return !/svg|xml|html|script/.test(value);
+}
 export function allowedUploadContentType(clientPayload) {
   const mime = String(clientPayload || "").toLowerCase();
-  return mime.startsWith("image/") || mime.startsWith("video/") ? mime : null;
+  return isSafeMediaMime(mime) ? mime : null;
 }
 // Uploaded files have unique UUID keys and are never overwritten, so browsers
 // and the CDN may cache them for a year instead of Blob's one-month default.
@@ -1190,11 +1227,15 @@ export async function handleRequest(req, res) {
       if (!valid) {
         return sendJson(res, 401, {error: "That name or password didn’t match."});
       }
-      setAccountCookie(res, user.id);
+      setAccountCookie(res, user);
       return sendJson(res, 200, {ok:true, user: publicUser(user)});
     }
     if (url.pathname === "/auth/register") return sendJson(res, 404, {error: "Account creation is disabled."});
     if (url.pathname === "/auth/logout" && req.method === "POST") {
+      if (account) {
+        revokeSessions(account);
+        await writeUsers(users);
+      }
       clearAccountCookie(res);
       return sendJson(res, 200, {ok:true});
     }
@@ -1205,15 +1246,28 @@ export async function handleRequest(req, res) {
       if (!account) return sendJson(res, 401, {error: "Please sign in to the planner."});
       const body = await readBody(req);
       const name = String(body.name || "").trim().slice(0, 80);
-      const role = ROLE_VALUES.includes(body.role) ? body.role : account.role;
+      // Roles are an authorization boundary: only an Admin may change one, and
+      // never in a way that leaves the planner without an Admin.
+      let role = account.role;
+      if (ROLE_VALUES.includes(body.role) && body.role !== account.role) {
+        if (account.role !== "Admin") return sendJson(res, 403, {error: "Only an Admin can change roles."});
+        if (account.role === "Admin" && users.filter(item => item.role === "Admin").length <= 1) {
+          return sendJson(res, 400, {error: "Cannot demote the last remaining Admin account."});
+        }
+        role = body.role;
+      }
       const password = String(body.password || "");
       if (name.length < 2) return sendJson(res, 400, {error: "Enter a display name."});
       if (password && password.length < 8) return sendJson(res, 400, {error: "New passwords must have at least 8 characters."});
       if (users.some(item => item.id !== account.id && item.name.toLowerCase() === name.toLowerCase())) return sendJson(res, 409, {error: "That display name is already in use."});
+      const credentialsChanged = Boolean(password) || role !== account.role;
       account.name = name;
       account.role = role;
       if (password) account.passwordHash = hashPassword(password);
+      if (credentialsChanged) revokeSessions(account);
       await writeUsers(users);
+      // Keep the caller signed in on this device; every other session is dropped.
+      if (credentialsChanged) setAccountCookie(res, account);
       return sendJson(res, 200, {user: publicUser(account)});
     }
 
@@ -1224,9 +1278,10 @@ export async function handleRequest(req, res) {
 
     if (url.pathname === "/api/team/members" && req.method === "POST") {
       if (!account) return sendJson(res, 401, { error: "Please sign in to the planner." });
+      if (account.role !== "Admin") return sendJson(res, 403, { error: "Only an Admin can add team members." });
       const body = await readBody(req);
       const name = String(body.name || "").trim().slice(0, 80);
-      const role = ROLE_VALUES.includes(body.role) ? body.role : "Admin";
+      const role = ROLE_VALUES.includes(body.role) ? body.role : "Assistant";
       const password = String(body.password || "");
       if (name.length < 2) return sendJson(res, 400, { error: "Enter a display name with at least 2 characters." });
       if (!password || password.length < 8) return sendJson(res, 400, { error: "Password must have at least 8 characters." });
@@ -1254,6 +1309,7 @@ export async function handleRequest(req, res) {
 
     if (url.pathname.startsWith("/api/team/members/") && req.method === "PUT") {
       if (!account) return sendJson(res, 401, { error: "Please sign in to the planner." });
+      if (account.role !== "Admin") return sendJson(res, 403, { error: "Only an Admin can edit team members." });
       const memberId = url.pathname.slice("/api/team/members/".length);
       const targetUser = users.find(item => item.id === memberId);
       if (!targetUser) return sendJson(res, 404, { error: "Team member not found." });
@@ -1265,6 +1321,9 @@ export async function handleRequest(req, res) {
 
       if (name.length < 2) return sendJson(res, 400, { error: "Enter a display name with at least 2 characters." });
       if (password && password.length < 8) return sendJson(res, 400, { error: "New password must have at least 8 characters." });
+      if (targetUser.role === "Admin" && role !== "Admin" && users.filter(item => item.role === "Admin").length <= 1) {
+        return sendJson(res, 400, { error: "Cannot demote the last remaining Admin account." });
+      }
       if (users.some(item => item.id !== memberId && item.name.toLowerCase() === name.toLowerCase())) {
         return sendJson(res, 409, { error: "That display name is already in use by another team member." });
       }
@@ -1273,9 +1332,12 @@ export async function handleRequest(req, res) {
       const planner = await readPlanner();
       const rollbackSnapshot = plannerSnapshot(planner);
       targetUser.name = name;
+      const targetChanged = Boolean(password) || role !== targetUser.role;
       targetUser.role = role;
       if (password) targetUser.passwordHash = hashPassword(password);
+      if (targetChanged) revokeSessions(targetUser);
       await writeUsers(users);
+      if (targetChanged && targetUser.id === account.id) setAccountCookie(res, account);
 
       const existingTeamIdx = planner.team.findIndex(m => m.name.toLowerCase() === oldName.toLowerCase());
       if (existingTeamIdx >= 0) {
@@ -1291,6 +1353,7 @@ export async function handleRequest(req, res) {
 
     if (url.pathname.startsWith("/api/team/members/") && req.method === "DELETE") {
       if (!account) return sendJson(res, 401, { error: "Please sign in to the planner." });
+      if (account.role !== "Admin") return sendJson(res, 403, { error: "Only an Admin can remove team members." });
       const memberId = url.pathname.slice("/api/team/members/".length);
       const targetUser = users.find(item => item.id === memberId);
       if (!targetUser) return sendJson(res, 404, { error: "Team member not found." });
@@ -1809,7 +1872,7 @@ export async function handleRequest(req, res) {
       const match = String(body?.data || "").match(/^data:([^;]+);base64,(.+)$/s);
       if (!match) return sendJson(res, 400, { error: "Please choose a valid image or video file." });
       const mime = match[1].toLowerCase();
-      if (!mime.startsWith("image/") && !mime.startsWith("video/")) return sendJson(res, 400, { error: "Only images and reels are supported." });
+      if (!isSafeMediaMime(mime)) return sendJson(res, 400, { error: "Only images and reels are supported (SVG files aren't allowed)." });
       const bytes = Buffer.from(match[2], "base64");
       if (bytes.length > 30 * 1024 * 1024) return sendJson(res, 413, { error: "Assets must be 30 MB or smaller." });
       const ext = mime === "video/quicktime" ? "mov" : (mime.split("/")[1] || "bin").replace(/[^a-z0-9]/g, "");
@@ -1885,13 +1948,15 @@ export async function handleRequest(req, res) {
     }
 
     if (url.pathname === "/api/instagram/disconnect" && req.method === "POST") {
+      if (account.role !== "Admin") return sendJson(res, 403, { error: "Only an Admin can disconnect Instagram." });
       await writeSession({ disabled: true, disconnected_at: new Date().toISOString() });
       return sendJson(res, 200, {ok:true});
     }
 
     if (url.pathname === "/auth/instagram") {
       if (!APP_ID || !APP_SECRET) return redirect(res, "/?meta=config");
-      const state = createOAuthState();
+      if (account.role !== "Admin") return redirect(res, "/?meta=error&message=Only%20an%20Admin%20can%20connect%20Instagram");
+      const state = createOAuthState(account.id);
       const auth = new URL("https://www.instagram.com/oauth/authorize");
       auth.searchParams.set("client_id", APP_ID);
       auth.searchParams.set("redirect_uri", REDIRECT_URI);
@@ -1937,7 +2002,7 @@ export async function handleRequest(req, res) {
       const error = url.searchParams.get("error_description") || url.searchParams.get("error");
       if (error) return redirect(res, `/?meta=error&message=${encodeURIComponent(error)}`);
       if (!code) return redirect(res, "/?meta=error&message=No%20authorization%20code%20returned");
-      if (!isValidOAuthState(state)) {
+      if (account.role !== "Admin" || !isValidOAuthState(state, account.id)) {
         console.error("Instagram OAuth callback rejected: invalid or expired state");
         return redirect(res, "/?meta=error&message=OAuth%20state%20did%20not%20match");
       }
@@ -1958,11 +2023,13 @@ export async function handleRequest(req, res) {
     if (url.pathname.startsWith("/uploads/") && req.method === "GET") {
       const filename = path.basename(decodeURIComponent(url.pathname.slice("/uploads/".length)));
       const file = path.join(uploadsDir, filename);
-      if (!filename || !file.startsWith(uploadsDir) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
+      if (!filename || !file.startsWith(uploadsDir + path.sep) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
         res.writeHead(404, {"Content-Type":"text/plain; charset=utf-8"});
         return res.end("Not found");
       }
-      res.writeHead(200, {"Content-Type":contentType(file)});
+      // Uploads are user content on the app's own origin: forbid sniffing and
+      // sandbox anything that still manages to render as a document.
+      res.writeHead(200, {"Content-Type":contentType(file), "X-Content-Type-Options":"nosniff", "Content-Security-Policy":"sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'"});
       return fs.createReadStream(file).pipe(res);
     }
 
@@ -1970,7 +2037,7 @@ export async function handleRequest(req, res) {
     if (requested === "/") requested = "/index.html";
     const safe = path.normalize(requested).replace(/^(\.\.(\/|\\|$))+/, "");
     const file = path.join(publicDir, safe);
-    if (!file.startsWith(publicDir) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
+    if (!file.startsWith(publicDir + path.sep) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
       res.writeHead(404, {"Content-Type":"text/plain; charset=utf-8"});
       return res.end("Not found");
     }

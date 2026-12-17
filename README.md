@@ -74,7 +74,8 @@ Also add these environment variables in the Vercel project:
 - `INSTAGRAM_APP_SECRET`
 - `INSTAGRAM_REDIRECT_URI` (your production HTTPS callback URL)
 - `PLANNER_PASSWORD` (optional legacy first-account migration)
-- `AUTH_SECRET` (optional when `PLANNER_PASSWORD` is set, but recommended)
+- `AUTH_SECRET` (required in production, 32+ random characters; the server refuses to start without it)
+- `INITIAL_ADMIN_PASSWORD` (optional; password for first-run admin accounts, otherwise generated and logged once in production)
 
 Set the Meta callback URL to:
 

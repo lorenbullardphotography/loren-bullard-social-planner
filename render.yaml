@@ -10,6 +10,10 @@ services:
         value: 24.20.0
       - key: DATA_DIR
         value: /var/data
+      - key: AUTH_SECRET
+        generateValue: true
+      - key: INITIAL_ADMIN_PASSWORD
+        sync: false
       - key: PLANNER_PASSWORD
         sync: false
       - key: INSTAGRAM_APP_ID
