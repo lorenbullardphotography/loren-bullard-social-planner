@@ -234,7 +234,7 @@ test("responses carry security headers, and vercel.json mirrors them", async () 
   const api = await rawCall({ url: "/api/auth/me" });
   assert.equal(api.statusCode, 401);
   assert.equal(api.headers[("X-Content-Type-Options").toLowerCase()] ?? api.headers["X-Content-Type-Options"], "nosniff");
-  assert.match(SECURITY_HEADERS["Content-Security-Policy-Report-Only"], /frame-ancestors 'none'/);
+  assert.match(SECURITY_HEADERS["Content-Security-Policy"], /frame-ancestors 'none'/);
   const vercel = JSON.parse(fs.readFileSync(new URL("../vercel.json", import.meta.url), "utf8"));
   const configured = Object.fromEntries(vercel.headers.find(entry => entry.source === "/(.*)").headers.map(h => [h.key, h.value]));
   assert.deepEqual(configured, SECURITY_HEADERS);
