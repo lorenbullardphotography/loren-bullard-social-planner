@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import { EventEmitter } from "node:events";
 import { setupIsolatedDataDir } from "./fixtures/isolated-data-dir.mjs";
 
@@ -222,4 +223,19 @@ test("post links keep only http(s) URLs", async () => {
   assert.equal(safeLinkUrl("  https://www.canva.com/design/DAF/edit  "), "https://www.canva.com/design/DAF/edit");
   assert.equal(safeLinkUrl("not a url"), "");
   assert.equal(safeLinkUrl(""), "");
+});
+
+test("responses carry security headers, and vercel.json mirrors them", async () => {
+  const { SECURITY_HEADERS } = await import("../lib/security-headers.mjs");
+  const login = await rawCall({ url: "/login.html" });
+  for (const [name, value] of Object.entries(SECURITY_HEADERS)) {
+    assert.equal(login.headers[name.toLowerCase()] ?? login.headers[name], value, name);
+  }
+  const api = await rawCall({ url: "/api/auth/me" });
+  assert.equal(api.statusCode, 401);
+  assert.equal(api.headers[("X-Content-Type-Options").toLowerCase()] ?? api.headers["X-Content-Type-Options"], "nosniff");
+  assert.match(SECURITY_HEADERS["Content-Security-Policy-Report-Only"], /frame-ancestors 'none'/);
+  const vercel = JSON.parse(fs.readFileSync(new URL("../vercel.json", import.meta.url), "utf8"));
+  const configured = Object.fromEntries(vercel.headers.find(entry => entry.source === "/(.*)").headers.map(h => [h.key, h.value]));
+  assert.deepEqual(configured, SECURITY_HEADERS);
 });

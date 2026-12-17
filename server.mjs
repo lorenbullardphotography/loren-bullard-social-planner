@@ -12,6 +12,7 @@ import { applyWorkflowAutomations, normalizeWorkflowAutomations } from "./lib/wo
 import { createPlannerRepository } from "./lib/planner-repository.mjs";
 import { createPlannerService } from "./lib/planner-service.mjs";
 import { handleUpload } from "@vercel/blob/client";
+import { SECURITY_HEADERS, HSTS } from "./lib/security-headers.mjs";
 
 // Row storage is additive and opt-in, activated in two separate stages —
 // with both unset (the default), every route below behaves exactly as it
@@ -1247,6 +1248,8 @@ async function plannerRowSchemaHealth() {
 
 export async function handleRequest(req, res) {
   try {
+    for (const [name, value] of Object.entries(SECURITY_HEADERS)) res.setHeader(name, value);
+    if (IS_PRODUCTION) res.setHeader("Strict-Transport-Security", HSTS);
     const url = new URL(req.url, `http://${req.headers.host}`);
     // Vercel rewrites requests to the single API function. Preserve the
     // original application path so /auth/* and /api/* routes remain distinct.
