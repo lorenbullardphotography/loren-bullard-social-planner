@@ -559,10 +559,14 @@ export function postBlobUrls(post) {
 // published posts held in the legacy document; held = items deleted in the
 // last 30 days, which Undo can still bring back.
 const CLEANUP_UNDO_GRACE_DAYS = 30;
-async function readStorageReferences() {
+export async function readStorageReferences() {
   const planner = await readPlanner();
   const postedPosts = planner.posts.filter(post => post.status === "posted");
   const plannerService = await getPlannerReadService();
+  // A database is configured but row storage is not active here: this
+  // environment would compare against stale legacy data and think every
+  // newer picture is unused. Fail closed.
+  if (hasDirectDatabase() && !plannerService) throw new Error("Safety check: the planner's row storage is not active in this environment.");
   let livePosts = planner.posts.filter(post => post.status !== "posted");
   let scratch = planner.scratch;
   let settings = planner.settings;
@@ -583,7 +587,10 @@ async function readStorageReferences() {
 
 // Published posts keep their caption, date and details; only the stored
 // pictures are removed from them.
-async function clearPostedPictures(pathnames, actor) {
+export async function clearPostedPictures(pathnames, actor) {
+  return withPlannerMutation(() => clearPostedPicturesNow(pathnames, actor));
+}
+async function clearPostedPicturesNow(pathnames, actor) {
   const planner = await readPlanner();
   const matches = url => [...extractBlobPathnames(url)].some(pathname => pathnames.has(pathname));
   let changed = 0;
@@ -603,8 +610,16 @@ async function clearPostedPictures(pathnames, actor) {
   return changed;
 }
 
+// Deleting is irreversible, so only the real production deployment may do it
+// (a laptop or preview that shares the store token cannot see production's
+// data). STORAGE_CLEANUP_ENABLED=true opts another environment in on purpose.
+export function storageCleanupAllowed(env = process.env) {
+  if (!env.BLOB_READ_WRITE_TOKEN) return false;
+  return env.VERCEL_ENV === "production" || env.STORAGE_CLEANUP_ENABLED === "true";
+}
+
 const storageCleanup = createStorageCleanup({
-  configured: () => Boolean(process.env.BLOB_READ_WRITE_TOKEN),
+  configured: storageCleanupAllowed,
   listBlobs: async () => listAllBlobs(await blobClient()),
   deleteBlobs: async urls => { await (await blobClient()).del(urls); },
   readReferences: readStorageReferences,
@@ -1604,16 +1619,20 @@ export async function handleRequest(req, res) {
       console.log("Instagram sync session present:", Boolean(session.access_token));
       if (!session.access_token) return sendJson(res, 401, {error:"Instagram is not connected yet."});
       const body = await readBody(req);
-      const planner = await readPlanner();
-      const rollbackSnapshot = plannerSnapshot(planner);
+      // Fetch from Instagram first, then read-merge-write the planner in one
+      // short serialized step, so a change made while we waited on Instagram
+      // (for example clearing posted pictures) is not overwritten.
       const [profile, media] = await Promise.all([
         getInstagramProfile(session.access_token),
         getInstagramMedia(session.access_token)
       ]);
-      upsertTeamMember(planner, body.actor);
-      mergeInstagramPosts(planner, media, body?.actor?.name || "Instagram sync");
-      addActivity(planner, `${body?.actor?.name || "Team"} synced Instagram`);
-      const saved = await writePlanner(planner);
+      const saved = await withPlannerMutation(async () => {
+        const planner = await readPlanner();
+        upsertTeamMember(planner, body.actor);
+        mergeInstagramPosts(planner, media, body?.actor?.name || "Instagram sync");
+        addActivity(planner, `${body?.actor?.name || "Team"} synced Instagram`);
+        return writePlanner(planner);
+      });
       await writeSession({...session, last_synced_at: new Date().toISOString()});
       return sendJson(res, 200, { profile, mediaCount: media.length, planner: saved });
     }
@@ -1823,7 +1842,8 @@ export async function handleRequest(req, res) {
       const body = await readBody(req);
       if (!["leftovers", "posted"].includes(body?.category)) return sendJson(res, 400, { error: "Unknown category." });
       if (!Array.isArray(body?.ids)) return sendJson(res, 400, { error: "ids must be a list." });
-      return sendJson(res, 200, await storageCleanup.clean({ category: body.category, ids: body.ids, actor: body.actor || account }));
+      if (body.ids.length > 2000) return sendJson(res, 400, { error: "Too many items at once." });
+      return sendJson(res, 200, await storageCleanup.clean({ category: body.category, ids: body.ids, actor: account }));
     }
 
     if (url.pathname === "/api/storage/usage" && req.method === "GET") {

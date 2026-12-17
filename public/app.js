@@ -2707,7 +2707,7 @@ function renderCleanupCard() {
   if (!body) return;
   if (!cleanupData.configured) { body.textContent = cleanupNotConnectedText(); return; }
   body.innerHTML = cleanupGroupMarkup("leftovers", cleanupData.leftovers) + cleanupGroupMarkup("posted", cleanupData.posted) +
-    (cleanupData.heldBackCount ? '<p class="settings-help">' + esc(cleanupFileCount(cleanupData.heldBackCount)) + ' are too new or were recently deleted, so they are kept for now.</p>' : "");
+    (cleanupData.heldBackCount ? '<p class="settings-help">' + esc(cleanupFileCount(cleanupData.heldBackCount)) + ' are too new to clear yet, so they are kept for now.</p>' : "");
   body.querySelectorAll(".cleanup-pick").forEach(input => input.addEventListener("change", updateCleanupButtons));
   body.querySelectorAll(".cleanup-select-all").forEach(input => input.addEventListener("change", () => {
     input.closest(".cleanup-group").querySelectorAll(".cleanup-pick").forEach(pick => { pick.checked = input.checked; });
