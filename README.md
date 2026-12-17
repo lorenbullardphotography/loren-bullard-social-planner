@@ -232,6 +232,19 @@ npm run backfill:thumbs -- --apply    # create them
 
 Check the Vercel dashboard (Storage -> Blob) 3 and 7 days after deploying: if projected monthly transfer is under 5 GB and advanced operations under 1,000, stay on Blob. Otherwise see `docs/superpowers/plans/2026-11-21-migrate-assets-to-r2.md`.
 
+### Free up space (Settings)
+
+Settings has a **Free up space** card that lists pictures you can delete to make room. Any signed-in member can use it. It shows two groups:
+
+- **Leftover files**: pictures that were uploaded but are not used anywhere in the planner. A file must be at least 7 days old to be listed, so a picture still being placed is never offered.
+- **Already posted**: pictures from posts that are already published. Clearing them removes the pictures from those posts; captions and dates stay.
+
+Pictures belonging to anything deleted in the last 30 days are held back, so Undo from Activity keeps working. A post's carousel and cover images count as part of that post. Deleting is permanent and asks for confirmation first. The server re-checks every picked item at delete time and refuses anything that has become in use since the screen loaded. The scan is cached for 10 minutes.
+
+A heads-up banner appears at the top of the planner when storage is 70% full (calm message) and again at 90% (firm message). Dismissing it hides it in that browser until the level changes. Warnings about Vercel's transfer limits are not included: they need a read-only Vercel token.
+
+`npm run audit:blobs` is the command-line version of the same check (read-only unless `--delete` and `--backup` are given).
+
 ## Optional future additions
 
 - Granular team permissions and invitations
