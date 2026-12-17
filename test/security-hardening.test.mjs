@@ -260,3 +260,17 @@ test("server faults return a generic 500 while bad input gets a specific 4xx", a
   assert.equal(out.statusCode, 500);
   assert.doesNotMatch(out.body, /secret internal detail|users\.json/);
 });
+
+test("a mismatched confirmPassword is rejected everywhere a password is set", async () => {
+  const admin = await signIn("Loren", "admin");
+  const add = await call({ method: "POST", url: "/api/team/members", cookie: admin, body: { name: "Typo Tia", role: "Editor", password: "tia-pass-123", confirmPassword: "tia-pass-124" } });
+  assert.equal(add.status, 400);
+  const good = await call({ method: "POST", url: "/api/team/members", cookie: admin, body: { name: "Typo Tia", role: "Editor", password: "tia-pass-123", confirmPassword: "tia-pass-123" } });
+  assert.equal(good.status, 201);
+  const edit = await call({ method: "PUT", url: `/api/team/members/${good.json.member.id}`, cookie: admin, body: { name: "Typo Tia", password: "tia-pass-456", confirmPassword: "oops" } });
+  assert.equal(edit.status, 400);
+  const tia = await signIn("Typo Tia", "tia-pass-123");
+  const self = await call({ method: "PUT", url: "/api/auth/profile", cookie: tia, body: { name: "Typo Tia", password: "tia-pass-789", currentPassword: "tia-pass-123", confirmPassword: "nope" } });
+  assert.equal(self.status, 400);
+  await signIn("Typo Tia", "tia-pass-123");
+});

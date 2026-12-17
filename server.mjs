@@ -13,6 +13,7 @@ import { createPlannerRepository } from "./lib/planner-repository.mjs";
 import { createPlannerService } from "./lib/planner-service.mjs";
 import { handleUpload } from "@vercel/blob/client";
 import { SECURITY_HEADERS, HSTS } from "./lib/security-headers.mjs";
+import { backupConfig, createR2Client, listBackups, runBackup } from "./lib/backup.mjs";
 
 // Row storage is additive and opt-in, activated in two separate stages —
 // with both unset (the default), every route below behaves exactly as it
@@ -188,6 +189,11 @@ function clearLoginFailures(user) {
   delete user.loginFailures;
   delete user.loginWindowStart;
   delete user.loginLockedUntil;
+}
+// Clients send confirmPassword alongside a new password; if it is present it
+// must match, so a typo can never become someone's password.
+function passwordConfirmationMismatch(body) {
+  return body.confirmPassword !== undefined && String(body.confirmPassword) !== String(body.password || "");
 }
 function createAccountSession(user) {
   const issued = String(Date.now());
@@ -1327,6 +1333,7 @@ export async function handleRequest(req, res) {
       const password = String(body.password || "");
       if (name.length < 2) return sendJson(res, 400, {error: "Enter a display name."});
       if (password && password.length < 8) return sendJson(res, 400, {error: "New passwords must have at least 8 characters."});
+      if (password && passwordConfirmationMismatch(body)) return sendJson(res, 400, {error: "The passwords don't match."});
       if (users.some(item => item.id !== account.id && item.name.toLowerCase() === name.toLowerCase())) return sendJson(res, 409, {error: "That display name is already in use."});
       if (password && !passwordMatches(String(body.currentPassword || ""), account.passwordHash)) {
         return sendJson(res, 403, {error: "Enter your current password to set a new one."});
@@ -1356,6 +1363,7 @@ export async function handleRequest(req, res) {
       const password = String(body.password || "");
       if (name.length < 2) return sendJson(res, 400, { error: "Enter a display name with at least 2 characters." });
       if (!password || password.length < 8) return sendJson(res, 400, { error: "Password must have at least 8 characters." });
+      if (passwordConfirmationMismatch(body)) return sendJson(res, 400, { error: "The passwords don't match." });
       if (users.some(item => item.name.toLowerCase() === name.toLowerCase())) {
         return sendJson(res, 409, { error: "A team member with that name already exists." });
       }
@@ -1392,6 +1400,7 @@ export async function handleRequest(req, res) {
 
       if (name.length < 2) return sendJson(res, 400, { error: "Enter a display name with at least 2 characters." });
       if (password && password.length < 8) return sendJson(res, 400, { error: "New password must have at least 8 characters." });
+      if (password && passwordConfirmationMismatch(body)) return sendJson(res, 400, { error: "The passwords don't match." });
       if (targetUser.role === "Admin" && role !== "Admin" && users.filter(item => item.role === "Admin").length <= 1) {
         return sendJson(res, 400, { error: "Cannot demote the last remaining Admin account." });
       }
@@ -1451,6 +1460,23 @@ export async function handleRequest(req, res) {
 
       return sendJson(res, 200, { ok: true, memberId });
     }
+    // Scheduled backup (Vercel Cron sends "Authorization: Bearer $CRON_SECRET").
+    // Never open: without CRON_SECRET configured the route refuses everyone.
+    if (url.pathname === "/api/cron/backup" && (req.method === "GET" || req.method === "POST")) {
+      const secret = process.env.CRON_SECRET || "";
+      if (!secret) return sendJson(res, 503, { error: "CRON_SECRET is not configured." });
+      const supplied = Buffer.from(String(req.headers.authorization || ""));
+      const expected = Buffer.from(`Bearer ${secret}`);
+      if (supplied.length !== expected.length || !crypto.timingSafeEqual(supplied, expected)) return sendJson(res, 401, { error: "Unauthorized." });
+      try {
+        const result = await runBackup();
+        console.log(`Backup complete: ${result.name} (${result.size} bytes, ${result.keys} keys, ${result.pruned} old removed)`);
+        return sendJson(res, 200, { ok: true, name: result.name, size: result.size });
+      } catch (error) {
+        console.error("Scheduled backup failed:", error.message);
+        return sendJson(res, error.code === "BACKUP_NOT_CONFIGURED" ? 503 : 500, { error: error.code === "BACKUP_NOT_CONFIGURED" ? error.message : "Backup failed. Check the server logs." });
+      }
+    }
     if (!account) {
       if (url.pathname.startsWith("/api/")) return sendJson(res, 401, {error: "Please sign in to the planner."});
       if (url.pathname !== "/login.html" && url.pathname !== "/login.js" && url.pathname !== "/auth/login") return redirect(res, "/login.html");
@@ -1460,6 +1486,21 @@ export async function handleRequest(req, res) {
       if (!account) return sendJson(res, 401, { error: "Please sign in to the planner." });
       const { rowSchemaReady } = await plannerRowSchemaHealth();
       return sendJson(res, 200, { plannerStorage: storageMode(), rowSchemaReady });
+    }
+
+    if (url.pathname === "/api/admin/backup" && (req.method === "GET" || req.method === "POST")) {
+      if (account.role !== "Admin") return sendJson(res, 403, { error: "Only an Admin can manage backups." });
+      const config = backupConfig();
+      if (!config.configured) return sendJson(res, 200, { configured: false, missing: config.missing, backups: [] });
+      try {
+        const client = await createR2Client();
+        if (req.method === "POST") await runBackup({ client });
+        const backups = (await listBackups(client, config.bucket)).reverse().slice(0, 10);
+        return sendJson(res, 200, { configured: true, keep: config.keep, backups });
+      } catch (error) {
+        console.error("Backup request failed:", error.message);
+        return sendJson(res, 502, { error: "Couldn't reach the backup bucket. Check the Cloudflare R2 settings." });
+      }
     }
 
     if (url.pathname === "/api/admin/planner-row-migration" && req.method === "POST") {

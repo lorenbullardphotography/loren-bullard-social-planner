@@ -260,3 +260,27 @@ A heads-up banner appears at the top of the planner when storage is 70% full (ca
 ## Current product boundaries
 
 This is a strong planning and review workspace, but it is not yet a full publishing platform. Before relying on it as the system of record for a larger team, add durable cloud asset storage, granular user permissions, direct Meta publishing, timezone-aware scheduling, notifications, and platform analytics. The JSON backup in the top bar is the recommended safety net for the current local-file storage model.
+
+
+## Off-site backups
+
+Every night (09:00 UTC, set in `vercel.json`) the server writes an encrypted snapshot of the planner database to a private Cloudflare R2 bucket and keeps the newest 30. A snapshot holds every `planner_store` row (planner data, team accounts, Instagram/Canva tokens) and, if row storage is on, the `planner_*` tables. It is gzipped and encrypted with AES-256-GCM before upload. Photos and videos are not included.
+
+### One-time setup
+
+1. In Cloudflare: **R2 → Create bucket** (keep it private, e.g. `planner-backups`). Then **R2 → Manage API tokens → Create API token** with *Object Read & Write* on that bucket. Note the account ID, access key ID and secret.
+2. Generate two random values: `openssl rand -hex 32` for `BACKUP_ENCRYPTION_KEY` and another for `CRON_SECRET`.
+3. In Vercel (Production) add `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BACKUP_BUCKET`, `BACKUP_ENCRYPTION_KEY`, `CRON_SECRET`, then redeploy.
+4. **Save `BACKUP_ENCRYPTION_KEY` somewhere other than Vercel** (password manager). Without it no backup can be read.
+5. Settings → *Off-site backup* (Admins) shows the last backup; press **Back up now** to test.
+
+### Restoring
+
+```bash
+npm run restore:backup -- --list                 # backups in the bucket
+npm run restore:backup -- --latest               # dry run: shows what is inside
+npm run restore:backup -- --latest --apply       # OVERWRITES planner_store with the snapshot
+npm run restore:backup -- --latest --out snap.json   # save the decrypted snapshot (contains secrets)
+```
+
+Run it with the `.env` of the database you want to restore into. `--apply` restores `planner_store` keys only; row-table dumps are in the `--out` file for manual recovery.

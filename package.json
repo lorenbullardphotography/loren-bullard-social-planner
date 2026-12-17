@@ -7,9 +7,11 @@
     "start": "node server.mjs",
     "dev": "node server.mjs",
     "backfill:thumbs": "node --env-file=.env scripts/backfill-thumbnails.mjs",
-    "audit:blobs": "node --env-file=.env scripts/audit-orphaned-blobs.mjs"
+    "audit:blobs": "node --env-file=.env scripts/audit-orphaned-blobs.mjs",
+    "restore:backup": "node --env-file=.env scripts/restore-backup.mjs"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "3.1186.0",
     "@vercel/blob": "^2.0.0",
     "postgres": "^3.4.7"
   },

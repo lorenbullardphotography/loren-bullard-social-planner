@@ -1068,6 +1068,7 @@ function renderPlannerSettings() {
   refreshStorageUsage();
   loadCleanupCard();
   refreshCanvaStatus();
+  refreshBackupStatus();
   loadTeamMembers().then(renderTeamSettings);
 }
 let teamMembers = [];
@@ -1137,8 +1138,9 @@ function openTeamMemberModal(member = null) {
   const isEdit = Boolean(member && member.id);
   $("#teamMemberId").value = isEdit ? member.id : "";
   $("#teamMemberName").value = isEdit ? member.name : "";
-  $("#teamMemberRole").value = isEdit ? (member.role || "Admin") : "Admin";
+  $("#teamMemberRole").value = isEdit ? (member.role || "Assistant") : "Assistant";
   $("#teamMemberPassword").value = "";
+  $("#teamMemberConfirm").value = "";
   $("#teamMemberModalTitle").textContent = isEdit ? "Edit team member" : "Add team member";
   $("#teamMemberModalEyebrow").textContent = isEdit ? "EDIT PROFILE" : "NEW PROFILE";
   $("#teamMemberPasswordField").querySelector("input").placeholder = isEdit ? "Leave blank to keep password" : "Minimum 8 characters";
@@ -1150,6 +1152,25 @@ function openTeamMemberModal(member = null) {
 function closeTeamMemberModal() {
   const modal = $("#teamMemberModal");
   if (modal) modal.classList.add("hidden");
+}
+function describeBackups(data) {
+  if (!data.configured) return "Not set up yet. Missing: " + data.missing.join(", ") + ".";
+  const latest = data.backups[0];
+  return latest
+    ? "Last backup: " + new Date(latest.lastModified).toLocaleString() + " (" + formatBytes(latest.size) + "). Keeping the newest " + data.keep + "."
+    : "No backups yet. The first one runs tonight, or press Back up now.";
+}
+async function refreshBackupStatus(runNow = false) {
+  const card = $("#offsiteBackupCard");
+  if (!card) return;
+  if (currentUser?.role !== "Admin") { card.classList.add("hidden"); return; }
+  card.classList.remove("hidden");
+  const status = $("#offsiteBackupStatus");
+  try {
+    const data = await api("/api/admin/backup", { method: runNow ? "POST" : "GET" });
+    status.textContent = describeBackups(data);
+    $("#backupNowBtn").disabled = !data.configured;
+  } catch (error) { status.textContent = error.message || "Backup status unavailable"; }
 }
 async function refreshCanvaStatus() {
   const host = $("#canvaConnection");
@@ -3008,6 +3029,13 @@ $("#addCanvaBtn").onclick = async () => {
 $("#closeCanva").onclick = () => $("#canvaModal").classList.add("hidden");
 $("#canvaSearch").oninput = event => { clearTimeout(loadCanvaDesigns.timer); loadCanvaDesigns.timer = setTimeout(() => loadCanvaDesigns(event.target.value.trim()), 300); };
 $("#exportBtn").onclick = exportBackup;
+$("#backupNowBtn").onclick = async () => {
+  const button = $("#backupNowBtn");
+  button.disabled = true;
+  $("#offsiteBackupStatus").textContent = "Backing up…";
+  await refreshBackupStatus(true);
+  button.disabled = false;
+};
 $("#importInput").onchange = async event => {
   const [file] = event.target.files;
   if (!file) return;
@@ -3375,11 +3403,13 @@ $("#logoutBtn").onclick = async () => {
 $("#saveAccountSettings").onclick = async () => {
   try {
     const passwordField = $("#accountSettingsPassword");
-    const data = await api("/api/auth/profile", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: $("#accountSettingsName").value.trim(), role: $("#accountSettingsRole").value, password: passwordField.value, currentPassword: $("#accountSettingsCurrentPassword").value }) });
+    if (passwordField.value !== $("#accountSettingsConfirm").value) return notify("The new passwords don't match");
+    const data = await api("/api/auth/profile", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: $("#accountSettingsName").value.trim(), role: $("#accountSettingsRole").value, password: passwordField.value, currentPassword: $("#accountSettingsCurrentPassword").value, confirmPassword: $("#accountSettingsConfirm").value }) });
     currentUser = data.user;
     saveUser();
     passwordField.value = "";
     $("#accountSettingsCurrentPassword").value = "";
+    $("#accountSettingsConfirm").value = "";
     await loadPlanner();
     renderAll();
     notify("User settings saved");
@@ -3399,6 +3429,7 @@ $("#saveTeamMemberBtn").onclick = async () => {
   const name = $("#teamMemberName").value.trim();
   const role = $("#teamMemberRole").value;
   const password = $("#teamMemberPassword").value;
+  const confirmPassword = $("#teamMemberConfirm").value;
   const errorEl = $("#teamMemberError");
   errorEl.classList.add("hidden");
 
@@ -3409,6 +3440,11 @@ $("#saveTeamMemberBtn").onclick = async () => {
   }
   if (!id && (!password || password.length < 8)) {
     errorEl.textContent = "Password must be at least 8 characters.";
+    errorEl.classList.remove("hidden");
+    return;
+  }
+  if (password !== confirmPassword) {
+    errorEl.textContent = "The passwords don't match. Re-enter the confirmation.";
     errorEl.classList.remove("hidden");
     return;
   }
@@ -3423,7 +3459,7 @@ $("#saveTeamMemberBtn").onclick = async () => {
     const url = isEdit ? `/api/team/members/${encodeURIComponent(id)}` : "/api/team/members";
     const method = isEdit ? "PUT" : "POST";
     const body = { name, role };
-    if (password) body.password = password;
+    if (password) { body.password = password; body.confirmPassword = confirmPassword; }
 
     await api(url, {
       method,
