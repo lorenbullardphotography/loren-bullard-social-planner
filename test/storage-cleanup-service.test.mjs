@@ -8,7 +8,7 @@ const HOST = "https://abc.public.blob.vercel-storage.com/";
 const blob = (pathname, size = 100, daysOld = 30) => ({ pathname, size, url: HOST + pathname, uploadedAt: new Date(NOW - daysOld * DAY).toISOString() });
 
 function harness({ blobs = [], live = [], posted = [], held = [], configured = true, clock = { t: NOW } } = {}) {
-  const state = { blobs: [...blobs], live: new Set(live), posted: new Set(posted), held: new Set(held) };
+  const state = { blobs: [...blobs], live: new Set(["planner/in-use-sentinel.jpg", ...live]), posted: new Set(posted), held: new Set(held) };
   const calls = { list: 0, deleted: [], cleared: [], changed: 0, order: [] };
   const deps = {
     configured: () => configured,
@@ -123,7 +123,7 @@ test("deletes go out in batches of at most 100 urls", async () => {
   const svc = createStorageCleanup({
     configured: () => true, now: () => NOW, onChanged() {},
     listBlobs: async () => blobs,
-    readReferences: async () => ({ liveRefs: new Set(), postedRefs: new Set(), heldRefs: new Set() }),
+    readReferences: async () => ({ liveRefs: new Set(["planner/in-use-sentinel.jpg"]), postedRefs: new Set(), heldRefs: new Set() }), maxOfferedShare: 1.1,
     deleteBlobs: async urls => { batches.push(urls.length); },
     clearPostedPictures: async () => 0
   });
@@ -140,7 +140,7 @@ test("a failing batch lists its ids as failed and the rest carry on", async () =
   const svc = createStorageCleanup({
     configured: () => true, now: () => NOW, onChanged() {},
     listBlobs: async () => blobs,
-    readReferences: async () => ({ liveRefs: new Set(), postedRefs: new Set(), heldRefs: new Set() }),
+    readReferences: async () => ({ liveRefs: new Set(["planner/in-use-sentinel.jpg"]), postedRefs: new Set(), heldRefs: new Set() }), maxOfferedShare: 1.1,
     deleteBlobs: async () => { call++; if (call === 1) throw new Error("boom"); },
     clearPostedPictures: async () => 0
   });
