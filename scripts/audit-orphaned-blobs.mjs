@@ -17,53 +17,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { thumbKeyFor } from "../lib/thumbnail-urls.mjs";
+import { extractBlobPathnames, findOrphans } from "../lib/storage-cleanup.mjs";
 
-const BLOB_URL = /https?:\/\/[a-z0-9-]+\.public\.blob\.vercel-storage\.com\/[^\s"'<>)]+/gi;
-const THUMB_PREFIX = "planner/thumbs/";
-
-function pathnameOf(url) {
-  try {
-    return decodeURIComponent(new URL(url).pathname.replace(/^\//, ""));
-  } catch {
-    return "";
-  }
-}
-
-export function extractBlobPathnames(doc) {
-  const found = new Set();
-  const visit = value => {
-    if (typeof value === "string") {
-      for (const match of value.match(BLOB_URL) || []) {
-        const pathname = pathnameOf(match);
-        if (pathname) found.add(pathname);
-      }
-    } else if (Array.isArray(value)) {
-      value.forEach(visit);
-    } else if (value && typeof value === "object") {
-      Object.values(value).forEach(visit);
-    }
-  };
-  visit(doc);
-  return found;
-}
-
-export function findOrphans(blobs, referenced) {
-  const keptThumbs = new Set([...referenced].map(thumbKeyFor).filter(Boolean));
-  const orphans = [];
-  const outside = [];
-  let referencedCount = 0;
-  let referencedBytes = 0;
-  for (const blob of blobs) {
-    if (!blob.pathname.startsWith("planner/")) { outside.push(blob); continue; }
-    const kept = blob.pathname.startsWith(THUMB_PREFIX)
-      ? referenced.has(blob.pathname) || keptThumbs.has(blob.pathname)
-      : referenced.has(blob.pathname);
-    if (kept) { referencedCount++; referencedBytes += blob.size; } else orphans.push(blob);
-  }
-  const orphanBytes = orphans.reduce((sum, blob) => sum + blob.size, 0);
-  return { orphans, outside, referencedCount, referencedBytes, orphanBytes };
-}
+export { extractBlobPathnames, findOrphans };
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
