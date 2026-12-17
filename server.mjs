@@ -5,6 +5,8 @@ import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { createUsageCache } from "./lib/blob-usage-cache.mjs";
 import { thumbUrlFor } from "./lib/thumbnail-urls.mjs";
+import { extractBlobPathnames } from "./lib/storage-cleanup.mjs";
+import { createStorageCleanup, listAllBlobs } from "./lib/storage-cleanup-service.mjs";
 import { dataDir, deleteStored, getDatabaseClient, hasDirectDatabase, readStored, readStoredField, readStoredIds, storageMode, writeStored, writeStoredField } from "./lib/store.mjs";
 import { applyWorkflowAutomations, normalizeWorkflowAutomations } from "./lib/workflow-automations.mjs";
 import { createPlannerRepository } from "./lib/planner-repository.mjs";
@@ -544,6 +546,71 @@ async function deleteBlobUrl(url) {
     console.error("Blob cleanup failed:", error.message);
   }
 }
+
+// Every Vercel Blob URL a post uses: main image, carousel images and reel cover.
+export function postBlobUrls(post) {
+  const candidates = [post?.image, ...(Array.isArray(post?.images) ? post.images : []), post?.coverImage];
+  const urls = candidates.filter(value => typeof value === "string" && value.includes(".blob.vercel-storage.com"));
+  return [...new Set(urls)];
+}
+
+// What the storage cleanup screen needs to know is "in use". Live = every
+// active asset/idea/setting/team record (all statuses, to be safe); posted =
+// published posts held in the legacy document; held = items deleted in the
+// last 30 days, which Undo can still bring back.
+const CLEANUP_UNDO_GRACE_DAYS = 30;
+async function readStorageReferences() {
+  const planner = await readPlanner();
+  const postedPosts = planner.posts.filter(post => post.status === "posted");
+  const plannerService = await getPlannerReadService();
+  let livePosts = planner.posts.filter(post => post.status !== "posted");
+  let scratch = planner.scratch;
+  let settings = planner.settings;
+  let heldRefs = new Set();
+  if (plannerService) {
+    const repository = await getPlannerRepository();
+    livePosts = await repository.listActiveAssets();
+    scratch = await repository.listActiveIdeas();
+    settings = await repository.getSettings();
+    heldRefs = extractBlobPathnames(await repository.listRecentlyDeleted({ days: CLEANUP_UNDO_GRACE_DAYS }));
+  }
+  return {
+    liveRefs: extractBlobPathnames({ livePosts, scratch, settings, team: planner.team }),
+    postedRefs: extractBlobPathnames(postedPosts),
+    heldRefs
+  };
+}
+
+// Published posts keep their caption, date and details; only the stored
+// pictures are removed from them.
+async function clearPostedPictures(pathnames, actor) {
+  const planner = await readPlanner();
+  const matches = url => [...extractBlobPathnames(url)].some(pathname => pathnames.has(pathname));
+  let changed = 0;
+  planner.posts = planner.posts.map(post => {
+    if (post.status !== "posted" || !postBlobUrls(post).some(matches)) return post;
+    changed++;
+    return {
+      ...post,
+      image: matches(post.image || "") ? "" : post.image,
+      images: (post.images || []).filter(url => !matches(url)),
+      coverImage: matches(post.coverImage || "") ? "" : post.coverImage
+    };
+  });
+  if (!changed) return 0;
+  addActivity(planner, `${actor?.name || "Someone"} removed stored pictures from ${changed} posted ${changed === 1 ? "post" : "posts"}`);
+  await writePlanner(planner);
+  return changed;
+}
+
+const storageCleanup = createStorageCleanup({
+  configured: () => Boolean(process.env.BLOB_READ_WRITE_TOKEN),
+  listBlobs: async () => listAllBlobs(await blobClient()),
+  deleteBlobs: async urls => { await (await blobClient()).del(urls); },
+  readReferences: readStorageReferences,
+  clearPostedPictures,
+  onChanged: () => blobUsageTracker.invalidate()
+});
 
 export function instagramConnectionError(error) {
   const requiresReconnect = Number(error?.details?.error?.code) === 190;
@@ -1403,10 +1470,10 @@ export async function handleRequest(req, res) {
         return sendJson(res, 409, { error: "This planner changed in another browser. Refresh to review the latest version before saving.", planner });
       }
       const rollbackSnapshot = plannerSnapshot(planner);
-      const previousUrls = new Set(planner.posts.map(post => post.image).filter(Boolean));
+      const previousUrls = new Set(planner.posts.flatMap(postBlobUrls));
       planner.posts = Array.isArray(body.posts) ? body.posts.map(post => normalizePost({ ...post, updatedBy: body?.actor?.name || post.updatedBy })) : planner.posts;
       planner.scratch = Array.isArray(body.scratch) ? body.scratch.map(entry => normalizeScratchEntry({ ...entry, updatedBy: body?.actor?.name || entry.updatedBy })) : planner.scratch;
-      const nextUrls = new Set(planner.posts.map(post => post.image).filter(Boolean));
+      const nextUrls = new Set(planner.posts.flatMap(postBlobUrls));
       await Promise.all([...previousUrls].filter(url => !nextUrls.has(url)).map(deleteBlobUrl));
       planner.settings = normalizeSettings(body.settings || planner.settings);
       const automationChanges = applyWorkflowAutomations(planner, planner.settings.workflowAutomations);
@@ -1744,6 +1811,19 @@ export async function handleRequest(req, res) {
         if (!["EROFS", "EACCES", "ENOENT"].includes(error.code)) throw error;
         return sendJson(res, 201, { url: body.data, kind: mime.startsWith("video/") ? "video" : "image", storage: "planner" });
       }
+    }
+
+    if (url.pathname === "/api/storage/cleanup" && req.method === "GET") {
+      if (!account) return sendJson(res, 401, { error: "Please sign in to the planner." });
+      return sendJson(res, 200, await storageCleanup.scan({}));
+    }
+
+    if (url.pathname === "/api/storage/cleanup" && req.method === "POST") {
+      if (!account) return sendJson(res, 401, { error: "Please sign in to the planner." });
+      const body = await readBody(req);
+      if (!["leftovers", "posted"].includes(body?.category)) return sendJson(res, 400, { error: "Unknown category." });
+      if (!Array.isArray(body?.ids)) return sendJson(res, 400, { error: "ids must be a list." });
+      return sendJson(res, 200, await storageCleanup.clean({ category: body.category, ids: body.ids, actor: body.actor || account }));
     }
 
     if (url.pathname === "/api/storage/usage" && req.method === "GET") {
