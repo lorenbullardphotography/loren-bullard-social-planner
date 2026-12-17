@@ -2619,6 +2619,60 @@ function getStorageUsage() {
   return storageUsagePromise;
 }
 
+// --- storage banner state
+// A calm "heads up" from 70% of the storage space, a firmer one from 90%.
+const STORAGE_BANNER_CALM = 0.7;
+const STORAGE_BANNER_FIRM = 0.9;
+function formatStorageAmount(bytes) {
+  const gigabyte = 1024 * 1024 * 1024;
+  if (bytes >= gigabyte) return Number((bytes / gigabyte).toFixed(1)) + " GB";
+  return Math.round(bytes / (1024 * 1024)) + " MB";
+}
+function storageBannerState(usage, dismissedLevel) {
+  const none = { level: null, text: "" };
+  if (!usage || !usage.configured) return none;
+  const used = Number(usage.usedBytes);
+  const limit = Number(usage.limitBytes);
+  if (!(limit > 0) || !Number.isFinite(used)) return none;
+  const share = used / limit;
+  const level = share >= STORAGE_BANNER_FIRM ? "firm" : share >= STORAGE_BANNER_CALM ? "calm" : null;
+  if (!level || level === dismissedLevel) return none;
+  const amounts = formatStorageAmount(used) + " of " + formatStorageAmount(limit);
+  return level === "firm"
+    ? { level, text: "Almost full: " + amounts + " used. Free up space so uploads keep working." }
+    : { level, text: "Heads up: " + amounts + " used." };
+}
+// --- end storage banner state
+
+const STORAGE_BANNER_DISMISSED_KEY = "storage-banner-dismissed";
+function readDismissedBannerLevel() {
+  try { return localStorage.getItem(STORAGE_BANNER_DISMISSED_KEY) || null; } catch { return null; }
+}
+async function refreshStorageBanner({ fresh = false } = {}) {
+  const host = $("#storageBanner");
+  if (!host) return;
+  if (fresh) storageUsagePromise = null;
+  const usage = await getStorageUsage();
+  const state = storageBannerState(usage, readDismissedBannerLevel());
+  if (!state.level) {
+    host.classList.add("hidden");
+    host.innerHTML = "";
+    // Space is fine again: forget an old dismissal so a later warning shows.
+    if (storageBannerState(usage, null).level === null) { try { localStorage.removeItem(STORAGE_BANNER_DISMISSED_KEY); } catch {} }
+    return;
+  }
+  host.className = "storage-banner storage-banner-" + state.level;
+  host.innerHTML = '<span>' + esc(state.text) + '</span><button id="storageBannerAction" class="storage-banner-link" type="button">Free up space</button><button id="storageBannerDismiss" class="storage-banner-dismiss" type="button" aria-label="Dismiss this message">×</button>';
+  $("#storageBannerAction").onclick = () => {
+    switchView("settings");
+    setTimeout(() => $("#cleanupCard")?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
+  };
+  $("#storageBannerDismiss").onclick = () => {
+    try { localStorage.setItem(STORAGE_BANNER_DISMISSED_KEY, state.level); } catch {}
+    host.classList.add("hidden");
+  };
+}
+
 // Thumbnail convention (mirrors lib/thumbnail-urls.mjs, which public/app.js
 // cannot import): planner/<uuid>.<ext> -> planner/thumbs/<uuid>.jpg.
 const THUMB_MAX_EDGE = 640;
@@ -3322,6 +3376,7 @@ async function init() {
   } finally {
     setPageLoading(false);
   }
+  refreshStorageBanner().catch(() => {});
   checkInstagram().then(async () => {
     if (igStatus.connected && !initialInstagramSyncDone) {
       initialInstagramSyncDone = true;
