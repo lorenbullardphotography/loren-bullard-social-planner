@@ -3370,10 +3370,11 @@ $("#logoutBtn").onclick = async () => {
 $("#saveAccountSettings").onclick = async () => {
   try {
     const passwordField = $("#accountSettingsPassword");
-    const data = await api("/api/auth/profile", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: $("#accountSettingsName").value.trim(), role: $("#accountSettingsRole").value, password: passwordField.value }) });
+    const data = await api("/api/auth/profile", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: $("#accountSettingsName").value.trim(), role: $("#accountSettingsRole").value, password: passwordField.value, currentPassword: $("#accountSettingsCurrentPassword").value }) });
     currentUser = data.user;
     saveUser();
     passwordField.value = "";
+    $("#accountSettingsCurrentPassword").value = "";
     await loadPlanner();
     renderAll();
     notify("User settings saved");

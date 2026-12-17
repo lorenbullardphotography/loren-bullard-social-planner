@@ -158,6 +158,36 @@ function sessionVersionOf(user) {
 function revokeSessions(user) {
   user.sessionVersion = (Number(user.sessionVersion) || 0) + 1;
 }
+// Brute-force protection: five wrong passwords lock that account for 15
+// minutes. State lives on the user record so it holds across serverless
+// instances. Unknown names still pay for a hash so timing can't reveal which
+// names exist.
+const LOGIN_MAX_FAILURES = 5;
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const DUMMY_PASSWORD_HASH = hashPassword("not-a-real-password");
+function loginLockRemainingMs(user) {
+  const until = Number(user?.loginLockedUntil) || 0;
+  return Math.max(0, until - Date.now());
+}
+function recordLoginFailure(user) {
+  const now = Date.now();
+  const windowStart = Number(user.loginWindowStart) || 0;
+  if (!windowStart || now - windowStart > LOGIN_WINDOW_MS) {
+    user.loginWindowStart = now;
+    user.loginFailures = 0;
+  }
+  user.loginFailures = (Number(user.loginFailures) || 0) + 1;
+  if (user.loginFailures >= LOGIN_MAX_FAILURES) {
+    user.loginLockedUntil = now + LOGIN_WINDOW_MS;
+    user.loginFailures = 0;
+    user.loginWindowStart = 0;
+  }
+}
+function clearLoginFailures(user) {
+  delete user.loginFailures;
+  delete user.loginWindowStart;
+  delete user.loginLockedUntil;
+}
 function createAccountSession(user) {
   const issued = String(Date.now());
   const payload = `${user.id}.${issued}.${sessionVersionOf(user)}`;
@@ -1216,7 +1246,12 @@ export async function handleRequest(req, res) {
       const body = await readBody(req);
       const login = String(body.login || body.name || "").trim().toLowerCase();
       let user = users.find(item => item.name.toLowerCase() === login);
-      let valid = user && passwordMatches(body.password, user.passwordHash);
+      const lockedMs = loginLockRemainingMs(user);
+      if (lockedMs > 0) {
+        res.setHeader("Retry-After", String(Math.ceil(lockedMs / 1000)));
+        return sendJson(res, 429, {error: `Too many failed sign-in attempts. Try again in ${Math.ceil(lockedMs / 60000)} minute(s).`});
+      }
+      let valid = user ? passwordMatches(body.password, user.passwordHash) : (passwordMatches(body.password, DUMMY_PASSWORD_HASH), false);
       // Keep existing deployments working: the old shared password can create
       // the first Loren account, after which all sign-ins use named accounts.
       if (!user && !users.length && PLANNER_PASSWORD && passwordsMatch(body.password) && (!login || login === "loren")) {
@@ -1225,7 +1260,15 @@ export async function handleRequest(req, res) {
         valid = true;
       }
       if (!valid) {
+        if (user) {
+          recordLoginFailure(user);
+          await writeUsers(users);
+        }
         return sendJson(res, 401, {error: "That name or password didn’t match."});
+      }
+      if (user.loginFailures || user.loginWindowStart || user.loginLockedUntil) {
+        clearLoginFailures(user);
+        await writeUsers(users);
       }
       setAccountCookie(res, user);
       return sendJson(res, 200, {ok:true, user: publicUser(user)});
@@ -1260,6 +1303,9 @@ export async function handleRequest(req, res) {
       if (name.length < 2) return sendJson(res, 400, {error: "Enter a display name."});
       if (password && password.length < 8) return sendJson(res, 400, {error: "New passwords must have at least 8 characters."});
       if (users.some(item => item.id !== account.id && item.name.toLowerCase() === name.toLowerCase())) return sendJson(res, 409, {error: "That display name is already in use."});
+      if (password && !passwordMatches(String(body.currentPassword || ""), account.passwordHash)) {
+        return sendJson(res, 403, {error: "Enter your current password to set a new one."});
+      }
       const credentialsChanged = Boolean(password) || role !== account.role;
       account.name = name;
       account.role = role;
@@ -1324,6 +1370,9 @@ export async function handleRequest(req, res) {
       if (targetUser.role === "Admin" && role !== "Admin" && users.filter(item => item.role === "Admin").length <= 1) {
         return sendJson(res, 400, { error: "Cannot demote the last remaining Admin account." });
       }
+      if (password && targetUser.id === account.id) {
+        return sendJson(res, 400, { error: "Change your own password from Your Account settings, where your current password is required." });
+      }
       if (users.some(item => item.id !== memberId && item.name.toLowerCase() === name.toLowerCase())) {
         return sendJson(res, 409, { error: "That display name is already in use by another team member." });
       }
@@ -1334,7 +1383,7 @@ export async function handleRequest(req, res) {
       targetUser.name = name;
       const targetChanged = Boolean(password) || role !== targetUser.role;
       targetUser.role = role;
-      if (password) targetUser.passwordHash = hashPassword(password);
+      if (password) { targetUser.passwordHash = hashPassword(password); clearLoginFailures(targetUser); }
       if (targetChanged) revokeSessions(targetUser);
       await writeUsers(users);
       if (targetChanged && targetUser.id === account.id) setAccountCookie(res, account);

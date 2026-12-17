@@ -50,7 +50,7 @@ test("non-admin cannot manage team, reset admin passwords, or self-promote", asy
   const promote = await call({ method: "PUT", url: "/api/auth/profile", cookie: ian, body: { name: "Intern Ian", role: "Admin" } });
   assert.equal(promote.status, 403);
   // Updating own name/password without touching the role still works.
-  const rename = await call({ method: "PUT", url: "/api/auth/profile", cookie: ian, body: { name: "Intern Ian", role: "Assistant", password: "newinternpw1" } });
+  const rename = await call({ method: "PUT", url: "/api/auth/profile", cookie: ian, body: { name: "Intern Ian", role: "Assistant", password: "newinternpw1", currentPassword: "internpass1" } });
   assert.equal(rename.status, 200);
   assert.equal(rename.json.user.role, "Assistant");
   // Admin password is untouched.
@@ -104,7 +104,7 @@ test("password change revokes old sessions but keeps the current device signed i
   const device = await signIn("Session Sam", "sessionpw1");
   assert.equal((await call({ url: "/api/auth/me", cookie: stolen })).status, 200);
 
-  const change = await rawCall({ method: "PUT", url: "/api/auth/profile", cookie: device, body: { name: "Session Sam", password: "sessionpw2" } });
+  const change = await rawCall({ method: "PUT", url: "/api/auth/profile", cookie: device, body: { name: "Session Sam", password: "sessionpw2", currentPassword: "sessionpw1" } });
   assert.equal(change.statusCode, 200);
   const fresh = change.headers["set-cookie"].split(";")[0];
 
@@ -150,4 +150,55 @@ test("Instagram OAuth state is bound to the user who started it", async () => {
   const callback = await rawCall({ url: "/auth/instagram/callback?code=abc&state=1.2.someone-else.deadbeef", cookie: second });
   assert.match(callback.headers.Location, /meta=error/);
   assert.match(callback.headers.Location, /state/i);
+});
+
+test("setting a new password requires the current password", async () => {
+  const admin = await signIn("Loren", "admin");
+  await call({ method: "POST", url: "/api/team/members", cookie: admin, body: { name: "Current Cass", role: "Editor", password: "cass-pass-1" } });
+  const cass = await signIn("Current Cass", "cass-pass-1");
+  const missing = await call({ method: "PUT", url: "/api/auth/profile", cookie: cass, body: { name: "Current Cass", password: "cass-pass-2" } });
+  assert.equal(missing.status, 403);
+  const wrong = await call({ method: "PUT", url: "/api/auth/profile", cookie: cass, body: { name: "Current Cass", password: "cass-pass-2", currentPassword: "nope" } });
+  assert.equal(wrong.status, 403);
+  // Still signed in, old password still works.
+  assert.equal((await call({ url: "/api/auth/me", cookie: cass })).status, 200);
+  const ok = await call({ method: "PUT", url: "/api/auth/profile", cookie: cass, body: { name: "Current Cass", password: "cass-pass-2", currentPassword: "cass-pass-1" } });
+  assert.equal(ok.status, 200);
+  await signIn("Current Cass", "cass-pass-2");
+});
+
+test("an Admin can't change their own password through the team route", async () => {
+  const admin = await signIn("Loren", "admin");
+  const me = (await call({ url: "/api/team/members", cookie: admin })).json.members.find(m => m.name === "Loren");
+  const res = await call({ method: "PUT", url: `/api/team/members/${me.id}`, cookie: admin, body: { name: "Loren", password: "sneaky-new-pw" } });
+  assert.equal(res.status, 400);
+});
+
+async function attempt(login, password) {
+  const res = await rawCall({ method: "POST", url: "/auth/login", body: { login, password } });
+  return res;
+}
+
+test("repeated wrong passwords lock the account, and an Admin reset unlocks it", async () => {
+  const admin = await signIn("Loren", "admin");
+  const created = await call({ method: "POST", url: "/api/team/members", cookie: admin, body: { name: "Lockout Lou", role: "Editor", password: "lou-pass-123" } });
+  for (let i = 0; i < 5; i++) assert.equal((await attempt("Lockout Lou", "wrong-guess")).statusCode, 401);
+  const locked = await attempt("Lockout Lou", "lou-pass-123");
+  assert.equal(locked.statusCode, 429);
+  assert.ok(Number(locked.headers["retry-after"]) > 0);
+  // Admin password reset clears the lock.
+  await call({ method: "PUT", url: `/api/team/members/${created.json.member.id}`, cookie: admin, body: { name: "Lockout Lou", password: "lou-pass-456" } });
+  assert.equal((await attempt("Lockout Lou", "lou-pass-456")).statusCode, 200);
+});
+
+test("a successful sign-in resets the failure count; unknown names get the same 401", async () => {
+  const admin = await signIn("Loren", "admin");
+  await call({ method: "POST", url: "/api/team/members", cookie: admin, body: { name: "Reset Ray", role: "Editor", password: "ray-pass-123" } });
+  for (let round = 0; round < 3; round++) {
+    for (let i = 0; i < 4; i++) assert.equal((await attempt("Reset Ray", "bad")).statusCode, 401);
+    assert.equal((await attempt("Reset Ray", "ray-pass-123")).statusCode, 200);
+  }
+  const unknown = await attempt("Nobody At All", "whatever1");
+  assert.equal(unknown.statusCode, 401);
+  assert.equal(JSON.parse(unknown.body).error, JSON.parse((await attempt("Reset Ray", "bad")).body).error);
 });
