@@ -1061,6 +1061,7 @@ function renderPlannerSettings() {
   $("#accountSettingsName").value = currentUser.name;
   $("#accountSettingsRole").value = currentUser.role;
   refreshStorageUsage();
+  loadCleanupCard();
   refreshCanvaStatus();
   loadTeamMembers().then(renderTeamSettings);
 }
@@ -2643,6 +2644,109 @@ function storageBannerState(usage, dismissedLevel) {
     : { level, text: "Heads up: " + amounts + " used." };
 }
 // --- end storage banner state
+
+// --- storage cleanup helpers
+const CLEANUP_LABELS = {
+  leftovers: { title: "Leftover files", help: "Pictures that were uploaded but are not used anywhere in the planner." },
+  posted: { title: "Already posted", help: "Pictures from posts that are already published. Captions and dates stay." }
+};
+function cleanupSize(bytes) {
+  return bytes > 0 && bytes < 1024 * 1024 ? "under 1 MB" : formatStorageAmount(bytes);
+}
+function cleanupFileCount(count) {
+  return count + (count === 1 ? " file" : " files");
+}
+function cleanupConfirmText(category, fileCount, bytes) {
+  const base = "This permanently deletes " + cleanupFileCount(fileCount) + " (" + cleanupSize(bytes) + "). This cannot be undone.";
+  return category === "posted" ? base + " Their pictures will be removed from the posts that used them; captions and dates stay." : base;
+}
+function cleanupNotConnectedText() {
+  return "Storage isn’t connected, so there is nothing to clear.";
+}
+function selectedCleanupTotals(data, ids) {
+  const wanted = new Set(ids);
+  let fileCount = 0;
+  let bytes = 0;
+  for (const group of data.groups) {
+    if (!wanted.has(group.id)) continue;
+    fileCount += group.files.length;
+    bytes += group.bytes;
+  }
+  return { fileCount, bytes };
+}
+function cleanupGroupMarkup(category, data) {
+  const label = CLEANUP_LABELS[category];
+  const head = '<h5>' + esc(label.title) + '</h5><p class="settings-help">' + esc(label.help) + '</p>';
+  if (!data || !data.groups.length) return '<div class="cleanup-group" data-category="' + esc(category) + '">' + head + '<p class="settings-help">Nothing to clear here.</p></div>';
+  const tiles = data.groups.map(group =>
+    '<label class="cleanup-tile"><input type="checkbox" class="cleanup-pick" data-group-id="' + esc(group.id) + '">' +
+    '<img src="' + esc(group.previewUrl || "") + '" alt="" loading="lazy"><small>' + esc(cleanupSize(group.bytes)) + '</small></label>'
+  ).join("");
+  return '<div class="cleanup-group" data-category="' + esc(category) + '">' + head +
+    '<p><strong>' + esc(cleanupFileCount(data.fileCount) + ", " + cleanupSize(data.bytes)) + '</strong></p>' +
+    '<label class="cleanup-all"><input type="checkbox" class="cleanup-select-all"> Select all</label>' +
+    '<div class="cleanup-grid">' + tiles + '</div>' +
+    '<button type="button" class="primary cleanup-run" disabled>Free up space</button></div>';
+}
+// --- end storage cleanup helpers
+
+let cleanupData = null;
+function updateCleanupButtons() {
+  $$("#cleanupBody .cleanup-group").forEach(box => {
+    const category = box.dataset.category;
+    const ids = [...box.querySelectorAll(".cleanup-pick:checked")].map(input => input.dataset.groupId);
+    const button = box.querySelector(".cleanup-run");
+    if (!button) return;
+    const totals = selectedCleanupTotals(cleanupData[category], ids);
+    button.disabled = !ids.length;
+    button.textContent = ids.length ? "Free up " + cleanupSize(totals.bytes) : "Free up space";
+  });
+}
+function renderCleanupCard() {
+  const body = $("#cleanupBody");
+  if (!body) return;
+  if (!cleanupData.configured) { body.textContent = cleanupNotConnectedText(); return; }
+  body.innerHTML = cleanupGroupMarkup("leftovers", cleanupData.leftovers) + cleanupGroupMarkup("posted", cleanupData.posted) +
+    (cleanupData.heldBackCount ? '<p class="settings-help">' + esc(cleanupFileCount(cleanupData.heldBackCount)) + ' are too new or were recently deleted, so they are kept for now.</p>' : "");
+  body.querySelectorAll(".cleanup-pick").forEach(input => input.addEventListener("change", updateCleanupButtons));
+  body.querySelectorAll(".cleanup-select-all").forEach(input => input.addEventListener("change", () => {
+    input.closest(".cleanup-group").querySelectorAll(".cleanup-pick").forEach(pick => { pick.checked = input.checked; });
+    updateCleanupButtons();
+  }));
+  body.querySelectorAll(".cleanup-run").forEach(button => button.addEventListener("click", () => runCleanup(button.closest(".cleanup-group").dataset.category)));
+}
+async function loadCleanupCard() {
+  const body = $("#cleanupBody");
+  if (!body) return;
+  body.textContent = "Looking for files you can clear…";
+  try {
+    cleanupData = await api("/api/storage/cleanup");
+    renderCleanupCard();
+  } catch (error) {
+    body.textContent = "Couldn’t check for files to clear right now.";
+  }
+}
+async function runCleanup(category) {
+  const box = document.querySelector('#cleanupBody .cleanup-group[data-category="' + category + '"]');
+  if (!box) return;
+  const ids = [...box.querySelectorAll(".cleanup-pick:checked")].map(input => input.dataset.groupId);
+  if (!ids.length) return;
+  const totals = selectedCleanupTotals(cleanupData[category], ids);
+  if (!window.confirm(cleanupConfirmText(category, totals.fileCount, totals.bytes))) return;
+  const button = box.querySelector(".cleanup-run");
+  button.disabled = true;
+  button.textContent = "Clearing…";
+  try {
+    const result = await api("/api/storage/cleanup", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ category, ids, actor: currentUser }) });
+    notify("Freed " + cleanupSize(result.freedBytes) + (result.failed.length ? " (" + result.failed.length + " couldn’t be cleared)" : ""));
+    if (category === "posted") { try { await loadPlanner(); renderAll(); } catch {} }
+  } catch (error) {
+    notify(error.message || "Couldn’t clear those files. Nothing was deleted.");
+  }
+  await loadCleanupCard();
+  refreshStorageUsage();
+  refreshStorageBanner({ fresh: true }).catch(() => {});
+}
 
 const STORAGE_BANNER_DISMISSED_KEY = "storage-banner-dismissed";
 function readDismissedBannerLevel() {
