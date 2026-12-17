@@ -318,7 +318,12 @@ async function saveCanvaExport(url, formatType) {
   const filename = `${crypto.randomUUID()}.${formatType}`;
   const blob = await blobClient();
   if (blob) {
-    const saved = await blob.put(`planner/${filename}`, bytes, { access: "public", contentType, addRandomSuffix: false });
+    let saved;
+    try {
+      saved = await blob.put(`planner/${filename}`, bytes, { access: "public", contentType, addRandomSuffix: false });
+    } catch (error) {
+      throw new Error(`Vercel Blob isn't responding right now (${error.message}). Check that the Blob store still exists and BLOB_READ_WRITE_TOKEN is still valid — a plan downgrade can revoke both.`);
+    }
     recordBlobUsageDelta(bytes.length);
     return saved.url;
   }
@@ -1814,13 +1819,17 @@ export async function handleRequest(req, res) {
         return sendJson(res, 503, { error: "Vercel Blob is not connected to this production environment. Add BLOB_READ_WRITE_TOKEN under Production environment variables, then redeploy." });
       }
       if (blob) {
-        const usage = await blobUsage();
-        if (usage.usedBytes + bytes.length > usage.limitBytes) {
-          return sendJson(res, 413, { error: `Storage limit reached. ${Math.max(0, usage.limitBytes - usage.usedBytes)} bytes remain.` });
+        try {
+          const usage = await blobUsage();
+          if (usage.usedBytes + bytes.length > usage.limitBytes) {
+            return sendJson(res, 413, { error: `Storage limit reached. ${Math.max(0, usage.limitBytes - usage.usedBytes)} bytes remain.` });
+          }
+          const saved = await blob.put(`planner/${filename}`, bytes, { access: "public", contentType: mime, addRandomSuffix: false });
+          recordBlobUsageDelta(bytes.length);
+          return sendJson(res, 201, { url: saved.url, kind: mime.startsWith("video/") ? "video" : "image", storage: "blob" });
+        } catch (error) {
+          return sendJson(res, 503, { error: `Vercel Blob isn't responding right now (${error.message}). Check that the Blob store still exists and BLOB_READ_WRITE_TOKEN is still valid — a plan downgrade can revoke both.` });
         }
-        const saved = await blob.put(`planner/${filename}`, bytes, { access: "public", contentType: mime, addRandomSuffix: false });
-        recordBlobUsageDelta(bytes.length);
-        return sendJson(res, 201, { url: saved.url, kind: mime.startsWith("video/") ? "video" : "image", storage: "blob" });
       }
       try {
         fs.mkdirSync(uploadsDir, { recursive: true });
@@ -1834,7 +1843,11 @@ export async function handleRequest(req, res) {
 
     if (url.pathname === "/api/storage/cleanup" && req.method === "GET") {
       if (!account) return sendJson(res, 401, { error: "Please sign in to the planner." });
-      return sendJson(res, 200, await storageCleanup.scan({}));
+      try {
+        return sendJson(res, 200, await storageCleanup.scan({}));
+      } catch (error) {
+        return sendJson(res, 503, { error: `Vercel Blob isn't responding right now (${error.message}). Check that the Blob store still exists and BLOB_READ_WRITE_TOKEN is still valid — a plan downgrade can revoke both.` });
+      }
     }
 
     if (url.pathname === "/api/storage/cleanup" && req.method === "POST") {
@@ -1843,11 +1856,20 @@ export async function handleRequest(req, res) {
       if (!["leftovers", "posted"].includes(body?.category)) return sendJson(res, 400, { error: "Unknown category." });
       if (!Array.isArray(body?.ids)) return sendJson(res, 400, { error: "ids must be a list." });
       if (body.ids.length > 2000) return sendJson(res, 400, { error: "Too many items at once." });
-      return sendJson(res, 200, await storageCleanup.clean({ category: body.category, ids: body.ids, actor: account }));
+      try {
+        return sendJson(res, 200, await storageCleanup.clean({ category: body.category, ids: body.ids, actor: account }));
+      } catch (error) {
+        return sendJson(res, 503, { error: `Vercel Blob isn't responding right now (${error.message}). Check that the Blob store still exists and BLOB_READ_WRITE_TOKEN is still valid — a plan downgrade can revoke both.` });
+      }
     }
 
     if (url.pathname === "/api/storage/usage" && req.method === "GET") {
-      const usage = await blobUsage();
+      let usage;
+      try {
+        usage = await blobUsage();
+      } catch (error) {
+        return sendJson(res, 503, { error: `Vercel Blob isn't responding right now (${error.message}). Check that the Blob store still exists and BLOB_READ_WRITE_TOKEN is still valid — a plan downgrade can revoke both.` });
+      }
       return sendJson(res, 200, {
         ...usage,
         plannerStorage: storageMode(),
