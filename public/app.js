@@ -147,6 +147,11 @@ function calendarPosts() {
   return calendarShowInstagram ? [...future(), ...posted()] : future();
 }
 function ordered() { return [...future(), ...visiblePosted()]; }
+// Only http(s) links may become clickable; anything else (javascript:, data:) is dropped.
+function safeHref(value) {
+  try { const u = new URL(String(value || ""), location.origin); return u.protocol === "https:" || u.protocol === "http:" ? u.href : ""; }
+  catch { return ""; }
+}
 function esc(s = "") { return s.replace(/[&<>"']/g, m => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m])); }
 function safeCanvaUrl(value) {
   try { const url = new URL(value); return url.protocol === "https:" && /(^|\.)canva\.com$/i.test(url.hostname) ? url.toString() : ""; } catch { return ""; }
@@ -666,7 +671,7 @@ function mergeFreshAssets(localPosts = [], latestPosts = [], { preserveMissing =
 
 async function saveQuickAssetChanges(post, changes, reason) {
   try {
-    const result = await api(`/api/assets/${post.id}`, {
+    const result = await api(`/api/assets/${encodeURIComponent(post.id)}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ revision: post.revision || 1, changes, actor: currentUser, reason })
@@ -1205,7 +1210,7 @@ function renderTasks() {
   $("#approvalsTab")?.setAttribute("aria-selected", String(isApprovals));
   $("#activityTab")?.setAttribute("aria-selected", String(taskTab === "activity"));
   if (isApprovals) { renderApprovals(); return; }
-  host.innerHTML = items.length ? items.map(post => `<button class="attention-card task-card" data-open="${post.id}">${tileImageMarkup(post, "", { url: post.image })}<span><b>${esc(post.notes || post.caption || "Untitled content")}</b><small>${esc(taskReason(post))} · ${esc(post.dueDate || post.date || "No due date")}</small></span><strong class="task-assignee">${esc(post.assignee || "Unassigned")}</strong><i>›</i></button>`).join("") : `<div class="empty">No ${taskTab === "mine" ? "tasks assigned to you" : "team tasks"} right now.</div>`;
+  host.innerHTML = items.length ? items.map(post => `<button class="attention-card task-card" data-open="${esc(post.id)}">${tileImageMarkup(post, "", { url: post.image })}<span><b>${esc(post.notes || post.caption || "Untitled content")}</b><small>${esc(taskReason(post))} · ${esc(post.dueDate || post.date || "No due date")}</small></span><strong class="task-assignee">${esc(post.assignee || "Unassigned")}</strong><i>›</i></button>`).join("") : `<div class="empty">No ${taskTab === "mine" ? "tasks assigned to you" : "team tasks"} right now.</div>`;
   $$("#taskList [data-open]").forEach(node => node.onclick = () => openPost(node.dataset.open, true));
 }
 function renderStats() {
@@ -1750,7 +1755,7 @@ function renderInspector(hostSelector = "#inspector") {
         <button id="downloadOriginalAsset" class="download-action-btn" type="button"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg><span>Download original asset</span></button>
         <button id="downloadAssetDetails" class="download-action-btn" type="button"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><line x1="10" y1="9" x2="8" y2="9"/></svg><span>Download content details (.txt)</span></button>
       </div>
-      <div class="posted-lock">This post is live on Instagram and stays locked in the grid.<br><br><b>${post.timestamp ? new Date(post.timestamp).toLocaleDateString() : "Posted"}</b>${post.permalink ? ` · <a href="${esc(post.permalink)}" target="_blank" rel="noopener noreferrer">Open on Instagram</a>` : ""}<br>${esc(formatSchedule(post))}${locationSummary(post)}</div>
+      <div class="posted-lock">This post is live on Instagram and stays locked in the grid.<br><br><b>${post.timestamp ? new Date(post.timestamp).toLocaleDateString() : "Posted"}</b>${post.permalink ? ` · <a href="${esc(safeHref(post.permalink))}" target="_blank" rel="noopener noreferrer">Open on Instagram</a>` : ""}<br>${esc(formatSchedule(post))}${locationSummary(post)}</div>
     </div>`;
     wireVideoFallback(host);
     q(".mobile-editor-close")?.addEventListener("click", closeGridEditor);
@@ -1768,7 +1773,7 @@ function renderInspector(hostSelector = "#inspector") {
     <div class="asset-meta"><span class="asset-badge">${assetTypeLabel(post)}</span><span class="asset-badge source-${assetSourceOf(post)}">${assetSourceOf(post) === "canva" ? "Canva" : "Uploaded"}</span>${hasReelCover(post) ? '<span class="asset-badge cover-badge">Cover attached</span>' : ""}</div>
     ${post.type === "REEL" || assetKindOf(post) === "video" ? `<div class="cover-card"><div><b>Reel cover photo</b><small>${post.coverImage ? "This image appears on the grid instead of the video frame." : "Add an image to choose the frame shown on the grid."}</small></div>${post.coverImage ? `<img class="cover-thumb" src="${esc(post.coverImage)}" alt="Reel cover photo">` : ""}<div class="handoff-actions"><label class="ghost button-link cover-upload-label">${post.coverImage ? "Replace cover" : "Upload cover photo"}<input id="coverInput" type="file" accept="image/*" hidden></label>${post.coverImage ? '<button id="removeCover" class="ghost" type="button">Remove cover</button>' : ""}</div><small id="coverHelp" class="field-help"></small></div>` : ""}
     <div class="location-card"><div><b>Location tag</b><small>Add the place where this content was created.</small></div><label class="field nested">Location<input id="eLocation" maxlength="120" value="${esc(post.location || post.locationTag?.name || "")}" placeholder="Crystal Bridges, Bentonville"></label></div>
-    ${post.canvaUrl ? `<div class="canva-source"><b>Canva working draft</b><span>Preview refreshes from Canva when connected.</span><div class="handoff-actions"><a class="ghost button-link" href="${esc(post.canvaUrl)}" target="_blank" rel="noopener noreferrer">Open in Canva</a><button id="refreshCanva" class="ghost">Refresh preview</button></div></div>` : ""}
+    ${post.canvaUrl ? `<div class="canva-source"><b>Canva working draft</b><span>Preview refreshes from Canva when connected.</span><div class="handoff-actions"><a class="ghost button-link" href="${esc(safeHref(post.canvaUrl))}" target="_blank" rel="noopener noreferrer">Open in Canva</a><button id="refreshCanva" class="ghost">Refresh preview</button></div></div>` : ""}
     <div class="two">
       <label class="field">Workflow<select id="eWorkflow">${workflowOptions}</select></label>
       <label class="field">Assigned to<div class="assignee-picker"><input id="eAssignee" type="hidden" value="${esc(post.assignee || "")}"><button id="assigneePickerButton" class="assignee-picker-button" type="button"><span class="person-avatar">${esc(personInitials(post.assignee || "Unassigned"))}</span><span id="assigneePickerName">${esc(post.assignee || "Unassigned")}</span><span class="assignee-chevron">⌄</span></button><div id="assigneePickerMenu" class="assignee-picker-menu">${assigneePeople(currentUser, team, post.assignee).map(person => `<button type="button" class="assignee-option" data-assignee="${esc(person.name)}"><span class="person-avatar">${esc(personInitials(person.name))}</span><span><b>${esc(person.name)}</b><small>${esc(person.role || "Teammate")}</small></span></button>`).join("")}<button type="button" class="assignee-option" data-assignee=""><span class="person-avatar person-avatar-empty">—</span><span><b>Unassigned</b><small>No owner yet</small></span></button></div></div></label>
@@ -2026,7 +2031,7 @@ function renderInspector(hostSelector = "#inspector") {
     }
 
     try {
-      const res = await api(`/api/assets/${post.id}`, {
+      const res = await api(`/api/assets/${encodeURIComponent(post.id)}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -2205,7 +2210,7 @@ function renderCalendar() {
   $$("#calendarViewSwitcher [data-calendar-view]").forEach(button => button.classList.toggle("active", button.dataset.calendarView === calendarView));
   if (calendarView === "year") return renderCalendarYear(year);
   const names = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-  const calendarPostMarkup = (post, extraClass = "") => `<div class="cal-post ${extraClass}" data-workflow="${workflowOf(post)}" draggable="true" data-open="${post.id}" data-drag-post="${post.id}" role="button" tabindex="0" aria-label="Edit ${esc(post.notes || post.caption || post.type || "post")}">${tileImageMarkup(post)}<span>${esc((post.caption || post.notes || post.type || "Post").slice(0, 28))}<small>${esc(post.time || scheduleLabel(post))}</small></span></div>`;
+  const calendarPostMarkup = (post, extraClass = "") => `<div class="cal-post ${extraClass}" data-workflow="${workflowOf(post)}" draggable="true" data-open="${esc(post.id)}" data-drag-post="${esc(post.id)}" role="button" tabindex="0" aria-label="Edit ${esc(post.notes || post.caption || post.type || "post")}">${tileImageMarkup(post)}<span>${esc((post.caption || post.notes || post.type || "Post").slice(0, 28))}<small>${esc(post.time || scheduleLabel(post))}</small></span></div>`;
   let html = names.map(name => `<div class="cal-head">${name}</div>`).join("");
   for (let i = 0; i < (calendarView === "week" ? 7 : 42); i++) {
     const day = new Date(begin);
@@ -2243,7 +2248,7 @@ function renderCalendar() {
   const handleCalendarPostClick = id => {
     const post = posts.find(item => item.id === id);
     if (post?.status === "posted") {
-      window.open(post.permalink || "https://www.instagram.com/", "_blank", "noopener,noreferrer");
+      window.open(safeHref(post.permalink) || "https://www.instagram.com/", "_blank", "noopener,noreferrer");
       return;
     }
     openPost(id, true);
@@ -2330,7 +2335,7 @@ function renderLibrary() {
     return matchesFilter && (!query || searchable.includes(query));
   });
   $("#library").innerHTML = items.length
-    ? items.map(post => `<article class="library-card" data-open-editor="${post.id}"><div class="library-media">${assetMediaMarkup(post)}<div class="library-badges">${workflowPill(workflowOf(post))}</div><div class="library-asset-badges">${libraryAssetBadges(post)}</div></div><div class="library-info"><b>${esc(post.notes || post.caption || "Untitled content")}</b><span>${esc(`${post.type} · ${formatSchedule(post)} · ${WORKFLOW_LABELS[workflowOf(post)]}${post.pillar ? ` · ${post.pillar}` : ""}`)}</span>${post.location ? `<small class="library-location">⌖ ${esc(post.location)}</small>` : ""}</div></article>`).join("")
+    ? items.map(post => `<article class="library-card" data-open-editor="${esc(post.id)}"><div class="library-media">${assetMediaMarkup(post)}<div class="library-badges">${workflowPill(workflowOf(post))}</div><div class="library-asset-badges">${libraryAssetBadges(post)}</div></div><div class="library-info"><b>${esc(post.notes || post.caption || "Untitled content")}</b><span>${esc(`${post.type} · ${formatSchedule(post)} · ${WORKFLOW_LABELS[workflowOf(post)]}${post.pillar ? ` · ${post.pillar}` : ""}`)}</span>${post.location ? `<small class="library-location">⌖ ${esc(post.location)}</small>` : ""}</div></article>`).join("")
     : `<div class="empty">No content in this view yet.</div>`;
   $$("[data-open-editor]").forEach(node => node.onclick = () => openPost(node.dataset.openEditor, true));
 }
@@ -2497,7 +2502,7 @@ function renderApprovals() {
   if (approvalDetail) {
     const section = sections.find(item => item.key === approvalDetail);
     if (!section) { approvalDetail = null; return renderApprovals(); }
-    host.innerHTML = `<div class="approval-detail-head"><div><p class="eyebrow">APPROVAL QUEUE</p><h3>${esc(section.label)}</h3><p>Review every item in this section.</p></div><button id="backToApprovals" class="ghost" type="button">← All approvals</button></div><div class="approval-detail-list">${section.posts.map(post => `<button class="approval-card" data-open="${post.id}" type="button">${tileImageMarkup(post, "", { url: post.image })}<span>${workflowPill(section.key)}<b>${esc(post.notes || post.caption || post.type)}</b><small>${esc(formatSchedule(post))}</small></span></button>`).join("") || `<div class="empty">Nothing here.</div>`}</div>`;
+    host.innerHTML = `<div class="approval-detail-head"><div><p class="eyebrow">APPROVAL QUEUE</p><h3>${esc(section.label)}</h3><p>Review every item in this section.</p></div><button id="backToApprovals" class="ghost" type="button">← All approvals</button></div><div class="approval-detail-list">${section.posts.map(post => `<button class="approval-card" data-open="${esc(post.id)}" type="button">${tileImageMarkup(post, "", { url: post.image })}<span>${workflowPill(section.key)}<b>${esc(post.notes || post.caption || post.type)}</b><small>${esc(formatSchedule(post))}</small></span></button>`).join("") || `<div class="empty">Nothing here.</div>`}</div>`;
     $("#backToApprovals").onclick = () => { approvalDetail = null; renderTasks(); };
     $$("#approvalPanel [data-open]").forEach(node => node.onclick = () => openPost(node.dataset.open, true));
     return;

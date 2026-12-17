@@ -749,6 +749,23 @@ function sanitizeFieldMap(map, sanitizeVal) {
   return out;
 }
 
+// IDs end up in HTML attributes and URL paths on the client, so only accept a
+// conservative character set; anything else is replaced with a fresh UUID.
+export function safeId(value) {
+  const id = String(value ?? "");
+  return /^[A-Za-z0-9._:-]{1,120}$/.test(id) ? id : crypto.randomUUID();
+}
+// Links the UI renders as clickable hrefs must be plain http(s); this drops
+// javascript:, data: and other schemes.
+export function safeLinkUrl(value, max = 2000) {
+  const text = String(value || "").trim().slice(0, max);
+  if (!text) return "";
+  try {
+    const parsed = new URL(text);
+    return parsed.protocol === "https:" || parsed.protocol === "http:" ? text : "";
+  } catch { return ""; }
+}
+
 export function normalizePost(post) {
   const workflowValues = ["idea", "drafting", "needs-assets", "needs-caption", "needs-review", "feedback", "approved", "ready-meta", "meta-scheduled", "published", "archived"];
   const workflow = workflowValues.includes(post?.workflow)
@@ -773,12 +790,12 @@ export function normalizePost(post) {
   const fieldUpdatedBy = sanitizeFieldMap(post?.fieldUpdatedBy, v => (v ? String(v).slice(0, 80) : undefined));
 
   return {
-    id: String(post?.id || crypto.randomUUID()),
+    id: safeId(post?.id || crypto.randomUUID()),
     metaId: post?.metaId ? String(post.metaId) : "",
     image,
     images: post?.metaId ? [image] : images.length ? images : (image ? [image] : []),
     coverImage: String(post?.coverImage || ""),
-    canvaUrl: String(post?.canvaUrl || "").slice(0, 2000),
+    canvaUrl: safeLinkUrl(post?.canvaUrl),
     canvaDesignId: String(post?.canvaDesignId || "").slice(0, 200),
     canvaDesignTypes: Array.isArray(post?.canvaDesignTypes) ? post.canvaDesignTypes.map(type => String(type).slice(0, 40)).slice(0, 8) : [],
     canvaDoctypeName: String(post?.canvaDoctypeName || "").slice(0, 120),
@@ -826,7 +843,7 @@ export function normalizePost(post) {
     notes: String(post?.notes || ""),
     comments: Array.isArray(post?.comments) ? post.comments.map(normalizeComment) : [],
     timestamp: String(post?.timestamp || ""),
-    permalink: String(post?.permalink || ""),
+    permalink: safeLinkUrl(post?.permalink),
     revision,
     fieldUpdatedRevision,
     fieldUpdatedAt,
@@ -915,7 +932,7 @@ export function normalizeScratchEntry(entry) {
     : (rawImage ? [rawImage] : []);
   const primaryImage = images[0] || rawImage;
   return {
-    id: String(entry?.id || crypto.randomUUID()),
+    id: safeId(entry?.id || crypto.randomUUID()),
     title: String(entry?.title || "").slice(0, 160),
     body: String(entry?.body || "").slice(0, 6000),
     image: primaryImage,

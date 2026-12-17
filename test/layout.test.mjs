@@ -145,7 +145,7 @@ test("pulls all synced posts in calendar view while grid view respects settings 
 
 test("opens instagram post in a separate tab when clicked in calendar view", () => {
   const app = fs.readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
-  assert.match(app, /window\.open\(post\.permalink \|\| "https:\/\/www\.instagram\.com\/", "_blank", "noopener,noreferrer"\)/);
+  assert.match(app, /window\.open\(safeHref\(post\.permalink\) \|\| "https:\/\/www\.instagram\.com\/", "_blank", "noopener,noreferrer"\)/);
   assert.match(app, /node\.setAttribute\("aria-label", `Open \$\{esc\(post\.caption \|\| "Instagram post"\)\} on Instagram`\)/);
 });
 

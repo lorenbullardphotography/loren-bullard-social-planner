@@ -202,3 +202,24 @@ test("a successful sign-in resets the failure count; unknown names get the same 
   assert.equal(unknown.statusCode, 401);
   assert.equal(JSON.parse(unknown.body).error, JSON.parse((await attempt("Reset Ray", "bad")).body).error);
 });
+
+test("post and idea ids are restricted to a safe character set", async () => {
+  const { normalizePost, normalizeScratchEntry, safeId } = await import("../server.mjs");
+  const evil = `"><img src=x onerror=alert(1)>`;
+  assert.notEqual(normalizePost({ id: evil }).id, evil);
+  assert.match(normalizePost({ id: evil }).id, /^[0-9a-f-]{36}$/);
+  assert.notEqual(normalizeScratchEntry({ id: evil }).id, evil);
+  for (const ok of ["a1", "post-1", "17895695668004550", "3f2b8c1e-aaaa-bbbb-cccc-123456789012", "asset-patch-test"]) {
+    assert.equal(safeId(ok), ok);
+  }
+});
+
+test("post links keep only http(s) URLs", async () => {
+  const { normalizePost, safeLinkUrl } = await import("../server.mjs");
+  assert.equal(normalizePost({ id: "a", permalink: "javascript:alert(1)" }).permalink, "");
+  assert.equal(normalizePost({ id: "a", canvaUrl: "data:text/html,<script>alert(1)</script>" }).canvaUrl, "");
+  assert.equal(normalizePost({ id: "a", permalink: "https://www.instagram.com/p/abc/" }).permalink, "https://www.instagram.com/p/abc/");
+  assert.equal(safeLinkUrl("  https://www.canva.com/design/DAF/edit  "), "https://www.canva.com/design/DAF/edit");
+  assert.equal(safeLinkUrl("not a url"), "");
+  assert.equal(safeLinkUrl(""), "");
+});
