@@ -38,7 +38,7 @@ test("mobile viewport provides clean stacked workspace and flexible top actions"
 });
 
 test("modals and toast notifications enforce viewport safe constraints", () => {
-  assert.match(css, /\.modal\{[^}]*max-height:calc\(100vh - 32px\);overflow-y:auto/);
+  assert.match(css, /\.modal\{[^}]*max-height:calc\(100vh - 32px\);max-height:calc\(100dvh - 32px\);overflow-y:auto/);
   assert.match(css, /\.toast\{[^}]*max-width:calc\(100vw - 32px\)/);
 });
 

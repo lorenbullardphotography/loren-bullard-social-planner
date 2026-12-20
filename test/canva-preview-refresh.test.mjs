@@ -62,8 +62,8 @@ test("renders a workflow pill with a state hook for consistent color", () => {
 
 test("uses compact accessible asset/source indicators for library thumbnails", () => {
   const { libraryAssetBadges } = previewHelpers();
-  assert.equal(libraryAssetBadges({ assetKind: "image", assetSource: "uploaded" }), '<span class="asset-badge library-asset-badge" title="Image" aria-label="Image">▧</span><span class="asset-badge library-asset-badge source-uploaded" title="Uploaded" aria-label="Uploaded">↑</span>');
-  assert.equal(libraryAssetBadges({ assetKind: "image", assetSource: "canva" }), '<span class="asset-badge library-asset-badge" title="Image" aria-label="Image">▧</span><span class="asset-badge library-asset-badge source-canva" title="Canva" aria-label="Canva">C</span>');
+  assert.equal(libraryAssetBadges({ assetKind: "image", assetSource: "uploaded" }), '<span class="asset-badge library-asset-badge" title="Image" aria-label="Image"><svg class="ico" aria-hidden="true"><use href="#i-image"/></svg></span><span class="asset-badge library-asset-badge source-uploaded" title="Uploaded" aria-label="Uploaded"><svg class="ico" aria-hidden="true"><use href="#i-upload"/></svg></span>');
+  assert.equal(libraryAssetBadges({ assetKind: "image", assetSource: "canva" }), '<span class="asset-badge library-asset-badge" title="Image" aria-label="Image"><svg class="ico" aria-hidden="true"><use href="#i-image"/></svg></span><span class="asset-badge library-asset-badge source-canva" title="Canva" aria-label="Canva">C</span>');
 });
 
 test("uses feedback as the middle approval state", () => {

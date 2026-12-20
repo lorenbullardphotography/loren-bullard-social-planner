@@ -2,11 +2,12 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Loren Bullard Photography — Content Planner</title>
-  <link rel="stylesheet" href="/styles.css?v=20260911-ui-medium">
+  <link rel="stylesheet" href="/styles.css?v=20260911-ui-low">
 </head>
 <body>
+<svg xmlns="http://www.w3.org/2000/svg" hidden><symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 0 1 13 0c0 5.400-6.500 11-6.500 11Z"/><circle cx="12" cy="10" r="2.3"/></symbol><symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.4-5.7M20 4v5h-5"/></symbol><symbol id="i-grip" viewBox="0 0 24 24"><path d="M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01" stroke-width="3.200"/></symbol><symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5Z"/></symbol><symbol id="i-stack" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 4H6a2 2 0 0 0-2 2v10"/></symbol><symbol id="i-image" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="m4 16 5-5 4 4 2-2 5 5"/></symbol><symbol id="i-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol><symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 20V5M6 11l6-6 6 6"/></symbol><symbol id="i-undo" viewBox="0 0 24 24"><path d="M4 4v5h5M4.5 9A8 8 0 1 1 4 13"/></symbol></svg>
 <div id="pageLoadingBar" class="page-loading-bar" aria-hidden="true"></div>
 <div id="toast" class="toast hidden" role="status"></div>
 <div id="errorToast" class="toast error-toast hidden"><span id="errorToastText" role="alert"></span><button id="errorToastDismiss" type="button">Dismiss</button></div>
@@ -256,9 +257,9 @@
 </div>
 
 <template id="tileTpl">
-  <article class="tile"><img alt=""><button class="tile-open" type="button"></button><button class="tile-delete" type="button" aria-label="Delete asset" title="Delete asset"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6l1 2h4v2H4V5h4l1-2Zm-3 6h12l-.8 11.2a1 1 0 0 1-1 .8H7.8a1 1 0 0 1-1-.8L6 9Zm4 2v8h2v-8h-2Zm4 0v8h2v-8h-2Z"/></svg></button><button class="tile-refresh" type="button" aria-label="Refresh Canva preview" title="Refresh Canva preview">⟳</button><div class="shade"><span class="tag"></span><span class="handle">⋮⋮</span></div><span class="type-icon"></span><span class="location-icon" title="Location tagged">⌖</span></article>
+  <article class="tile"><img alt=""><button class="tile-open" type="button"></button><button class="tile-delete" type="button" aria-label="Delete asset" title="Delete asset"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6l1 2h4v2H4V5h4l1-2Zm-3 6h12l-.8 11.2a1 1 0 0 1-1 .8H7.8a1 1 0 0 1-1-.8L6 9Zm4 2v8h2v-8h-2Zm4 0v8h2v-8h-2Z"/></svg></button><button class="tile-refresh" type="button" aria-label="Refresh Canva preview" title="Refresh Canva preview"><svg class="ico" aria-hidden="true"><use href="#i-refresh"/></svg></button><div class="shade"><span class="tag"></span><span class="handle"><svg class="ico" aria-hidden="true"><use href="#i-grip"/></svg></span></div><span class="type-icon"></span><span class="location-icon" title="Location tagged"><svg class="ico" aria-hidden="true"><use href="#i-pin"/></svg></span></article>
 </template>
 
-<script src="/app.js?v=20260911-ui-medium"></script>
+<script src="/app.js?v=20260911-ui-low"></script>
 </body>
 </html>
