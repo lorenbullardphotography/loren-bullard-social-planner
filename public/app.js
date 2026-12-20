@@ -396,6 +396,87 @@ function normalizeActivityText(text = "") {
     .replace(/\b(?:a|an)\s+(?:idea\s+idea|Idea\s+idea)\b/gi, "an idea")
     .replace(/\ba\s+idea\b/gi, "an idea");
 }
+// --- deferred delete helpers
+// A deleted post is hidden at once but nothing is sent until the undo window
+// closes, because removing a post also removes its uploaded file.
+function createPendingDeletes({ delay, commit, setTimer = (fn, ms) => setTimeout(fn, ms), clearTimer = id => clearTimeout(id) }) {
+  const pending = new Map();
+  const hide = list => list.filter(post => {
+    const entry = pending.get(post.id);
+    if (entry) entry.post = post;
+    return !entry;
+  });
+  return {
+    add(post, index) {
+      const timer = setTimer(() => {
+        const entry = pending.get(post.id);
+        pending.delete(post.id);
+        commit(entry.post, entry.index);
+      }, delay);
+      pending.set(post.id, { post, index, timer });
+    },
+    undo(id) {
+      const entry = pending.get(id);
+      if (!entry) return null;
+      clearTimer(entry.timer);
+      pending.delete(id);
+      return entry;
+    },
+    hide,
+    restore(list) {
+      const full = hide(list);
+      [...pending.values()].sort((a, b) => a.index - b.index).forEach(entry => full.splice(Math.min(entry.index, full.length), 0, entry.post));
+      return full;
+    }
+  };
+}
+// --- end deferred delete helpers
+const UNDO_WINDOW_MS = 7000;
+const pendingDeletes = createPendingDeletes({ delay: UNDO_WINDOW_MS, commit: commitDelete });
+function putBack(post, index) {
+  posts = posts.filter(item => item.id !== post.id);
+  posts.splice(Math.min(index, posts.length), 0, post);
+}
+function deleteWithUndo(post) {
+  const index = posts.findIndex(item => item.id === post.id);
+  if (index < 0) return;
+  pendingDeletes.add(posts[index], index);
+  posts = pendingDeletes.hide(posts);
+  if (selected === post.id) selected = null;
+  setGridEditorOpen(false);
+  renderAll();
+
+  const item = document.createElement("div");
+  item.className = "undo-toast";
+  item.dataset.id = post.id;
+  item.innerHTML = '<span>Post deleted</span><button type="button">Undo</button>';
+  item.querySelector("button").onclick = () => {
+    const entry = pendingDeletes.undo(post.id);
+    item.remove();
+    if (!entry) return;
+    putBack(entry.post, entry.index);
+    renderAll();
+    notify("Post restored");
+  };
+  $("#undoStack").append(item);
+  item.querySelector("button").focus({ preventScroll: true });
+}
+async function commitDelete(post, index) {
+  $(`#undoStack [data-id="${post.id}"]`)?.remove();
+  try {
+    const result = await narrowOrFallback(() => api(`/api/assets/${encodeURIComponent(post.id)}`, {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ actor: currentUser, reason: "removed a post" })
+    }));
+    if (result.fallback) await persistPlanner("removed a post");
+    renderAll();
+  } catch (error) {
+    putBack(post, index);
+    renderAll();
+    notify(error.message || "The post could not be deleted");
+  }
+}
 function setPlanner(data) {
   isPlannerLoaded = true;
   posts = (Array.isArray(data?.posts) ? data.posts : []).map(post => ({ ...post, assetKind: assetKindOf(post), assetSource: assetSourceOf(post) }));
@@ -880,7 +961,7 @@ async function persistPlanner(reason) {
     const saved = await api("/api/planner", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ version: plannerVersion, posts, scratch, settings, actor: currentUser, reason })
+      body: JSON.stringify({ version: plannerVersion, posts: pendingDeletes.restore(posts), scratch, settings, actor: currentUser, reason })
     });
     setPlanner(saved);
   } catch (error) {
@@ -989,6 +1070,7 @@ function renderViewContent(name) {
   VIEW_RENDERERS[name]?.();
 }
 function renderAll() {
+  posts = pendingDeletes.hide(posts);
   syncTopActions(currentView);
   renderStats();
   renderViewContent(currentView);
@@ -1069,9 +1151,11 @@ function renderPlannerSettings() {
   loadCleanupCard();
   refreshCanvaStatus();
   refreshBackupStatus();
+  renderTeamSettings();
   loadTeamMembers().then(renderTeamSettings);
 }
 let teamMembers = [];
+let teamMembersLoaded = false;
 async function loadTeamMembers() {
   try {
     const data = await api("/api/team/members");
@@ -1079,10 +1163,15 @@ async function loadTeamMembers() {
   } catch {
     teamMembers = [];
   }
+  teamMembersLoaded = true;
 }
 function renderTeamSettings() {
   const host = $("#teamMemberList");
   if (!host) return;
+  if (!teamMembersLoaded) {
+    host.innerHTML = '<div class="team-member-placeholder skeleton" aria-hidden="true"></div>'.repeat(2);
+    return;
+  }
   if (!teamMembers.length) {
     host.innerHTML = '<div class="empty">No team members loaded.</div>';
     return;
@@ -1282,10 +1371,8 @@ function reconcileTileNodes(cache, items, { signatureOf, create, isStale = () =>
   for (const id of [...cache.keys()]) if (!seen.has(id)) cache.delete(id);
   return nodes;
 }
-// A failed delete leaves the (reused) tile's button disabled; put it back.
-function resetTileDeleteButton(button) {
-  button.disabled = false;
-  button.setAttribute("aria-label", "Delete asset");
+function openLabel(post) {
+  return `Open ${assetTypeLabel(post).toLowerCase()}: ${post.altText || post.caption || post.notes || "Untitled content"} (${WORKFLOW_LABELS[workflowOf(post)]})`;
 }
 function createGridTile(post) {
   {
@@ -1321,35 +1408,18 @@ function createGridTile(post) {
     node.querySelector(".location-icon").classList.toggle("hidden", !post.location);
     node.querySelector(".type-icon").textContent = post.type === "REEL" ? "▶" : post.type === "CAROUSEL" ? "▱" : "";
     if (selected === post.id) node.classList.add("selected");
+    node.querySelector(".tile-open").setAttribute("aria-label", openLabel(post));
+    const picture = node.querySelector("img");
+    if (picture && post.altText) picture.alt = post.altText;
     const quickDelete = node.querySelector(".tile-delete");
     const quickRefresh = node.querySelector(".tile-refresh");
     const isInstagramPost = Boolean(post.metaId || post.status === "posted");
     quickDelete.classList.toggle("hidden", isInstagramPost);
     quickRefresh.classList.toggle("hidden", !needsCanvaPreviewRefresh(post) || isInstagramPost);
     quickDelete.addEventListener("pointerdown", event => event.stopPropagation());
-    quickDelete.addEventListener("click", async event => {
+    quickDelete.addEventListener("click", event => {
       event.stopPropagation();
-      if (isInstagramPost) return;
-      quickDelete.disabled = true;
-      quickDelete.setAttribute("aria-label", "Deleting asset");
-      const previousPosts = posts;
-      posts = posts.filter(item => item.id !== post.id);
-      if (selected === post.id) selected = null;
-      try {
-        const result = await narrowOrFallback(() => api(`/api/assets/${encodeURIComponent(post.id)}`, {
-          method: "DELETE",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ actor: currentUser, reason: "removed a post" })
-        }));
-        if (result.fallback) await persistPlanner("removed a post");
-        renderAll();
-        notify("Post deleted from the shared planner");
-      } catch (error) {
-        posts = previousPosts;
-        resetTileDeleteButton(quickDelete);
-        renderAll();
-        notify(error.message || "The post could not be deleted");
-      }
+      if (!isInstagramPost) deleteWithUndo(post);
     });
     quickRefresh.addEventListener("pointerdown", event => event.stopPropagation());
     quickRefresh.addEventListener("click", event => {
@@ -1456,7 +1526,11 @@ function renderGrid() {
     node.style.cssText = "";
     node.classList.toggle("selected", selected === posts[index].id);
   });
+  // Moving a node drops focus, so remember which tile control had it.
+  const focused = grid.contains(document.activeElement) ? document.activeElement : null;
+  const focusedId = focused?.closest(".tile")?.dataset.id;
   grid.replaceChildren(...nodes);
+  if (focused) (focused.isConnected ? focused : grid.querySelector(`.tile[data-id="${focusedId}"] .tile-open`))?.focus({ preventScroll: true });
   $("#gridEmpty").classList.toggle("hidden", posts.length > 0);
 }
 
@@ -1575,15 +1649,36 @@ async function completeGridDrag(state, event) {
 }
 
 function setGridEditorOpen(open) {
-  $("#view-grid")?.classList.toggle("grid-editor-open", Boolean(open));
+  const view = $("#view-grid");
+  if (!view) return;
+  const inspector = $("#inspector");
+  const wasModal = document.body.classList.contains("editor-modal-open");
+  view.classList.toggle("grid-editor-open", Boolean(open));
+  // Only on phones is the inspector an overlay; wider screens keep it in the page.
+  const modal = Boolean(open) && window.matchMedia("(max-width: 700px)").matches;
+  document.body.classList.toggle("editor-modal-open", modal);
+  [".side", "header.top", "#storageBanner", "#view-grid > .intro", "#view-grid .phone-card"].forEach(selector => {
+    const element = $(selector);
+    if (element) element.inert = modal;
+  });
+  if (modal) {
+    inspector.setAttribute("role", "dialog");
+    inspector.setAttribute("aria-modal", "true");
+    inspector.setAttribute("aria-label", "Edit post");
+    if (!wasModal) inspector.querySelector(".mobile-editor-close")?.focus({ preventScroll: true });
+  } else {
+    ["role", "aria-modal", "aria-label"].forEach(name => inspector?.removeAttribute(name));
+  }
 }
 
 function closeGridEditor() {
+  const openedId = selected;
   selected = null;
   editorConflictState = null;
   setGridEditorOpen(false);
   renderGrid();
   renderInspector();
+  $(`#grid .tile[data-id="${openedId}"] .tile-open`)?.focus({ preventScroll: true });
 }
 
 async function reorder(a, b) {
@@ -2102,29 +2197,11 @@ function renderInspector(hostSelector = "#inspector") {
   };
 
   q("#saveEdit").onclick = submitAssetPatch;
-  q("#deleteEdit").onclick = async () => {
+  q("#deleteEdit").onclick = () => {
     if (post.metaId) return notify("Instagram posts stay in the grid");
-    const previousPosts = posts;
-    const deleteButton = q("#deleteEdit");
-    deleteButton.disabled = true;
-    deleteButton.textContent = "Deleting…";
-    posts = posts.filter(item => item.id !== post.id);
-    selected = null;
-    try {
-      const result = await narrowOrFallback(() => api(`/api/assets/${encodeURIComponent(post.id)}`, {
-        method: "DELETE",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ actor: currentUser, reason: "removed a post" })
-      }));
-      if (result.fallback) await persistPlanner("removed a post");
-      if (currentView === "editor") switchView("grid");
-      renderAll();
-      notify("Post deleted from the shared planner");
-    } catch (error) {
-      posts = previousPosts;
-      renderAll();
-      notify(error.message || "The post could not be deleted");
-    }
+    const fromEditorPage = currentView === "editor";
+    deleteWithUndo(post);
+    if (fromEditorPage) switchView(editorDestinationAfterSave(currentView, editorReturnView));
   };
   const copyText = async (value, label) => {
     if (!value) return notify(`No ${label.toLowerCase()} to copy yet`);
@@ -2356,7 +2433,7 @@ function renderLibrary() {
     return matchesFilter && (!query || searchable.includes(query));
   });
   $("#library").innerHTML = items.length
-    ? items.map(post => `<article class="library-card" data-open-editor="${esc(post.id)}"><div class="library-media">${assetMediaMarkup(post)}<div class="library-badges">${workflowPill(workflowOf(post))}</div><div class="library-asset-badges">${libraryAssetBadges(post)}</div></div><div class="library-info"><b>${esc(post.notes || post.caption || "Untitled content")}</b><span>${esc(`${post.type} · ${formatSchedule(post)} · ${WORKFLOW_LABELS[workflowOf(post)]}${post.pillar ? ` · ${post.pillar}` : ""}`)}</span>${post.location ? `<small class="library-location">⌖ ${esc(post.location)}</small>` : ""}</div></article>`).join("")
+    ? items.map(post => `<article class="library-card" data-open-editor="${esc(post.id)}"><button class="tile-open" type="button" aria-label="${esc(openLabel(post))}"></button><div class="library-media">${assetMediaMarkup(post)}<div class="library-badges">${workflowPill(workflowOf(post))}</div><div class="library-asset-badges">${libraryAssetBadges(post)}</div></div><div class="library-info"><b>${esc(post.notes || post.caption || "Untitled content")}</b><span>${esc(`${post.type} · ${formatSchedule(post)} · ${WORKFLOW_LABELS[workflowOf(post)]}${post.pillar ? ` · ${post.pillar}` : ""}`)}</span>${post.location ? `<small class="library-location">⌖ ${esc(post.location)}</small>` : ""}</div></article>`).join("")
     : `<div class="empty">No content in this view yet.</div>`;
   $$("[data-open-editor]").forEach(node => node.onclick = () => openPost(node.dataset.openEditor, true));
 }
@@ -2559,10 +2636,16 @@ function openPost(id, openEditor = false) {
 }
 function switchView(name) {
   currentView = name;
+  if (name !== "grid" && document.body?.classList.contains("editor-modal-open")) setGridEditorOpen(false);
   syncTopActions(name);
   $$(".view").forEach(view => view.classList.add("hidden"));
   $(`#view-${name}`)?.classList.remove("hidden");
-  $$(".nav").forEach(nav => nav.classList.toggle("active", nav.dataset.view === name));
+  $$(".nav").forEach(nav => {
+    const current = nav.dataset.view === name;
+    nav.classList.toggle("active", current);
+    if (current) nav.setAttribute("aria-current", "page");
+    else nav.removeAttribute("aria-current");
+  });
   $("#pageTitle").textContent = { grid: "Grid Planner", calendar: "Calendar", library: "Library", tasks: "Tasks", approvals: "Approvals", activity: "Team Activity", editor: "Edit post", settings: "Settings" }[name] || "Planner";
   if (name !== "grid" && $("#inspector")) $("#inspector").innerHTML = "";
   if (name !== "editor" && $("#postEditor")) $("#postEditor").innerHTML = "";
@@ -3048,6 +3131,51 @@ $("#mobileMenuBackdrop").onclick = closeMobileMenu;
 const mobileDrawerClose = $("#mobileDrawerClose");
 if (mobileDrawerClose) mobileDrawerClose.onclick = closeMobileMenu;
 document.addEventListener("keydown", event => { if (event.key === "Escape") closeMobileMenu(); });
+function setupModals() {
+  const modals = $$(".modal-backdrop");
+  const isOpen = modal => !modal.classList.contains("hidden");
+  const returnFocus = new Map();
+  let lastOutside = null;
+  const remember = target => {
+    if (target && !target.closest(".modal-backdrop")) lastOutside = target;
+  };
+  document.addEventListener("focusin", event => remember(event.target));
+  // Safari does not focus a button on click, so note the clicked control too.
+  document.addEventListener("click", event => remember(event.target.closest?.("button, a[href]")), true);
+  modals.forEach(modal => {
+    const title = modal.querySelector("h3");
+    if (title && !title.id) title.id = `${modal.id}Title`;
+    modal.setAttribute("role", "dialog");
+    modal.setAttribute("aria-modal", "true");
+    if (title) modal.setAttribute("aria-labelledby", title.id);
+    const close = modal.querySelector(".modal-x");
+    if (close && !close.getAttribute("aria-label")) close.setAttribute("aria-label", "Close");
+    let wasOpen = isOpen(modal);
+    new MutationObserver(() => {
+      if (isOpen(modal) === wasOpen) return;
+      wasOpen = isOpen(modal);
+      $(".app").inert = modals.some(isOpen);
+      if (wasOpen) {
+        returnFocus.set(modal, lastOutside);
+        if (!modal.contains(document.activeElement)) (modal.querySelector("input:not([type=hidden]), select, textarea, button:not(.modal-x)") || close)?.focus();
+      } else {
+        const target = returnFocus.get(modal);
+        if (target?.isConnected) target.focus({ preventScroll: true });
+      }
+    }).observe(modal, { attributes: true, attributeFilter: ["class"] });
+  });
+  document.addEventListener("keydown", event => {
+    if (event.key !== "Escape") return;
+    const open = modals.filter(isOpen).at(-1);
+    if (open) return open.querySelector(".modal-x")?.click();
+    if (document.body.classList.contains("editor-modal-open")) closeGridEditor();
+  });
+  window.matchMedia("(max-width: 700px)").addEventListener("change", () => {
+    setGridEditorOpen($("#view-grid").classList.contains("grid-editor-open"));
+  });
+}
+setupModals();
+// --- end modal helpers
 $("#myTasksTab").onclick = () => { taskTab = "mine"; approvalDetail = null; renderTasks(); };
 $("#teamTasksTab").onclick = () => { taskTab = "team"; approvalDetail = null; renderTasks(); };
 $("#approvalsTab").onclick = () => { taskTab = "approvals"; approvalDetail = null; renderTasks(); };

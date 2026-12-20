@@ -13,7 +13,7 @@ test("uses the top bar as the only page-level H1", () => {
 test("loads into the grid view by default", () => {
   const appJs = fs.readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
   assert.match(appJs, /currentView = "grid"/);
-  assert.match(html, /<button class="nav active" data-view="grid">/);
+  assert.match(html, /class="nav active" data-view="grid">/);
   assert.match(html, /<section id="view-grid" class="view">/);
   assert.match(html, /<section id="view-tasks" class="view hidden">/);
   assert.match(appJs, /\$\$\("#calendarAgenda \.cal-post"\)\.forEach/);

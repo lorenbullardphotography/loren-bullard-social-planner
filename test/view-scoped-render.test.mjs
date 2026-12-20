@@ -9,7 +9,7 @@ const slice = (from, to) => source.slice(source.indexOf(from), source.indexOf(to
 function renderContext(currentView) {
   const calls = [];
   const names = ["syncTopActions", "renderStats", "renderTasks", "renderGrid", "renderInspector", "renderCalendar", "renderLibrary", "renderScratch", "renderApprovals", "renderTeam", "renderActivity", "renderPlannerSettings"];
-  const context = vm.createContext({ currentView, $: () => ({ innerHTML: "x" }) });
+  const context = vm.createContext({ currentView, $: () => ({ innerHTML: "x" }), posts: [], pendingDeletes: { hide: list => list } });
   for (const name of names) context[name] = () => calls.push(name);
   vm.runInContext(slice("const VIEW_RENDERERS", "function assetPreview"), context);
   return { context, calls };

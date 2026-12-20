@@ -105,12 +105,3 @@ test("Canva exports are never given a thumbnail URL (the server does not create 
   const byUrl = context.tileImageMarkup({ image: `${HOST}/planner/c2.jpg`, type: "IMAGE", canvaUrl: "https://canva.com/x" });
   assert.doesNotMatch(byUrl, /thumbs/);
 });
-
-test("resetTileDeleteButton re-enables a delete button left disabled by a failed delete", () => {
-  const context = makeContext();
-  const attrs = {};
-  const button = { disabled: true, setAttribute(name, value) { attrs[name] = value; } };
-  context.resetTileDeleteButton(button);
-  assert.equal(button.disabled, false);
-  assert.equal(attrs["aria-label"], "Delete asset");
-});
