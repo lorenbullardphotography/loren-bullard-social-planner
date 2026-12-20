@@ -114,12 +114,22 @@ function loadCalendarInstagramPreference(user) {
 function saveCalendarInstagramPreference(user, value) {
   localStorage.setItem(CALENDAR_INSTAGRAM_KEY + ":" + (user?.name || "default"), String(value));
 }
-function notify(msg) {
+function notify(msg, { error = false } = {}) {
+  // Errors have their own toast so a later message cannot replace them.
+  if (error) {
+    $("#errorToastText").textContent = msg;
+    $("#errorToast").classList.remove("hidden");
+    return;
+  }
   const t = $("#toast");
   t.textContent = msg;
   t.classList.remove("hidden");
   clearTimeout(notify.t);
-  notify.t = setTimeout(() => t.classList.add("hidden"), 2600);
+  notify.t = setTimeout(() => { t.classList.add("hidden"); t.textContent = ""; }, 2600);
+}
+// --- end toast helpers
+function scrollBehavior() {
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
 }
 function future() {
   return posts
@@ -474,7 +484,7 @@ async function commitDelete(post, index) {
   } catch (error) {
     putBack(post, index);
     renderAll();
-    notify(error.message || "The post could not be deleted");
+    notify(error.message || "The post could not be deleted", { error: true });
   }
 }
 function setPlanner(data) {
@@ -766,9 +776,9 @@ async function saveQuickAssetChanges(post, changes, reason) {
       posts = replaceAsset(posts, error.asset);
       currentEditorBaseline = { id: error.asset.id, ...assetEditorBaseline(error.asset) };
       renderAll();
-      notify("This asset changed while you were editing it. Review the latest version and try again.");
+      notify("This asset changed while you were editing it. Review the latest version and try again.", { error: true });
     } else {
-      notify(error.message || "The asset could not be saved");
+      notify(error.message || "The asset could not be saved", { error: true });
     }
     return null;
   }
@@ -968,7 +978,7 @@ async function persistPlanner(reason) {
     if (error.status === 409 && error.planner) {
       setPlanner(error.planner);
       renderAll();
-      notify("Another browser changed the planner. Your edit was not overwritten.");
+      notify("Another browser changed the planner. Your edit was not overwritten.", { error: true });
     }
     throw error;
   }
@@ -1010,7 +1020,7 @@ async function downloadAsset(post) {
     await downloadFileFromUrl(post.image, `loren-${post.type.toLowerCase()}-${post.id}`, assetKindOf(post) === "video" ? "mp4" : "jpg");
     notify("Asset downloaded");
   } catch (error) {
-    notify(error.message || "Media download failed");
+    notify(error.message || "Media download failed", { error: true });
   }
 }
 const APPROVAL_LABELS = { "needs-review": "Needs review", feedback: "Feedback", approved: "Approved" };
@@ -1216,7 +1226,7 @@ function renderTeamSettings() {
         renderTeamSettings();
         renderAll();
       } catch (error) {
-        notify(error.message);
+        notify(error.message, { error: true });
       }
     };
   });
@@ -1729,7 +1739,7 @@ async function reorder(a, b) {
       // reorder failure — refresh from the server and let the user retry
       // the drag instead.
       await refreshSharedPlanner();
-      notify(error.message || "That reorder didn't save. Refresh and try again.");
+      notify(error.message || "That reorder didn't save. Refresh and try again.", { error: true });
     }
   } finally {
     tile?.classList.remove("reorder-pending");
@@ -1738,7 +1748,7 @@ async function reorder(a, b) {
 }
 
 function animateGridReorder(previousPositions) {
-  if (!previousPositions?.size || typeof requestAnimationFrame !== "function") return;
+  if (!previousPositions?.size || typeof requestAnimationFrame !== "function" || scrollBehavior() === "auto") return;
   requestAnimationFrame(() => {
     $$("#grid .tile").forEach(tile => {
       const before = previousPositions.get(tile.dataset.id);
@@ -2175,7 +2185,7 @@ function renderInspector(hostSelector = "#inspector") {
           forceFields: []
         };
         renderConflictPanel(host, editorConflictState, handleConflictResolution);
-        notify(error.message || "This asset changed while you were editing it.");
+        notify(error.message || "This asset changed while you were editing it.", { error: true });
       } else if (error.status === 404) {
         posts = posts.filter(item => item.id !== post.id);
         selected = null;
@@ -2183,9 +2193,9 @@ function renderInspector(hostSelector = "#inspector") {
         editorDirty = false;
         renderAll();
         switchView(editorDestinationAfterSave(currentView, editorReturnView));
-        notify("This asset was removed by a teammate.");
+        notify("This asset was removed by a teammate.", { error: true });
       } else {
-        notify(error.message || "The post could not be saved");
+        notify(error.message || "The post could not be saved", { error: true });
       }
     } finally {
       editorSaveInProgress = false;
@@ -2233,14 +2243,14 @@ function renderInspector(hostSelector = "#inspector") {
     const [file] = event.target.files;
     if (!file) return;
     if (!file.type.startsWith("image/")) return notify("Choose an image for the reel cover");
-    if (file.size > 30 * 1024 * 1024) return notify("Cover photos must be 30 MB or smaller");
+    if (file.size > 30 * 1024 * 1024) return notify("Cover photos must be 30 MB or smaller", { error: true });
     const help = q("#coverHelp");
     if (help) help.textContent = "Uploading cover photo…";
     try {
       const uploaded = await uploadAssetFile(file);
       const saved = await saveQuickAssetChanges(post, { coverImage: uploaded.url }, "added a reel cover photo");
       if (saved) { renderAll(); notify("Reel cover photo attached"); }
-    } catch (error) { if (help) help.textContent = "Cover upload failed"; notify(error.message || "Cover photo upload failed"); }
+    } catch (error) { if (help) help.textContent = "Cover upload failed"; notify(error.message || "Cover photo upload failed", { error: true }); }
     finally { event.target.value = ""; }
   };
   if (q("#removeCover")) q("#removeCover").onclick = async () => {
@@ -2279,7 +2289,7 @@ async function refreshCanvaPreview(post, button = $("#refreshCanva")) {
     updated.canvaPreviewUpdatedAt = new Date().toISOString();
     const saved = await saveQuickAssetChanges(post, assetEditorChanges(assetEditorBaseline(post), updated), "refreshed a Canva preview");
     if (saved) { renderAll(); notify("Canva preview refreshed"); }
-  } catch (error) { notify(error.message || "Canva preview could not be refreshed"); }
+  } catch (error) { notify(error.message || "Canva preview could not be refreshed", { error: true }); }
   finally {
     if (button) { button.disabled = false; button.textContent = "Refresh preview"; }
   }
@@ -2580,7 +2590,7 @@ function renderScratch() {
     const cancelBtn = $("#scratchCancelEdit");
     if (cancelBtn) cancelBtn.classList.remove("hidden");
     setLibrarySection("ideas");
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    window.scrollTo({ top: 0, behavior: scrollBehavior() });
   });
 }
 function setLibrarySection(section) {
@@ -2632,7 +2642,7 @@ function openPost(id, openEditor = false) {
     renderInspector();
     if (window.matchMedia("(max-width: 700px)").matches) setGridEditorOpen(true);
   }
-  window.scrollTo({ top: 0, behavior: "smooth" });
+  window.scrollTo({ top: 0, behavior: scrollBehavior() });
 }
 function switchView(name) {
   currentView = name;
@@ -2850,7 +2860,7 @@ async function runCleanup(category) {
     notify("Freed " + cleanupSize(result.freedBytes) + (result.failed.length ? " (" + result.failed.length + " couldn’t be cleared)" : ""));
     if (category === "posted") { try { await loadPlanner(); renderAll(); } catch {} }
   } catch (error) {
-    notify(error.message || "Couldn’t clear those files. Nothing was deleted.");
+    notify(error.message || "Couldn’t clear those files. Nothing was deleted.", { error: true });
   }
   await loadCleanupCard();
   refreshStorageUsage();
@@ -2878,7 +2888,7 @@ async function refreshStorageBanner({ fresh = false } = {}) {
   host.innerHTML = '<span>' + esc(state.text) + '</span><button id="storageBannerAction" class="storage-banner-link" type="button">Free up space</button><button id="storageBannerDismiss" class="storage-banner-dismiss" type="button" aria-label="Dismiss this message">×</button>';
   $("#storageBannerAction").onclick = () => {
     switchView("settings");
-    setTimeout(() => $("#cleanupCard")?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
+    setTimeout(() => $("#cleanupCard")?.scrollIntoView({ behavior: scrollBehavior(), block: "start" }), 50);
   };
   $("#storageBannerDismiss").onclick = () => {
     try { localStorage.setItem(STORAGE_BANNER_DISMISSED_KEY, state.level); } catch {}
@@ -2988,7 +2998,7 @@ async function uploadAssetFile(file) {
 $("#upload").onchange = async event => {
   const files = [...event.target.files];
   const oversized = files.filter(file => file.size > 30 * 1024 * 1024);
-  if (oversized.length) notify("Assets over 30 MB were skipped");
+  if (oversized.length) notify("Assets over 30 MB were skipped", { error: true });
   const validFiles = files.filter(file => file.size <= 30 * 1024 * 1024);
   if (!validFiles.length) return event.target.value = "";
   const uploadStatus = $("#uploadStatus");
@@ -3057,7 +3067,7 @@ $("#upload").onchange = async event => {
     switchView("editor");
     notify(validFiles.length === 1 ? "Asset uploaded — finish editing the post" : validFiles.length + " assets uploaded — editing the first post");
   } catch (error) {
-    notify(error.message || "Asset upload failed");
+    notify(error.message || "Asset upload failed", { error: true });
   } finally {
     uploadStatus.textContent = "";
     uploadStatus.classList.add("hidden");
@@ -3087,7 +3097,7 @@ async function addCanvaDesign(design) {
     images = Array.isArray(data.images) && data.images.length ? data.images : [mediaUrl];
     contentType = data.contentType || contentType;
   } catch (error) {
-    return notify(error.message || "Canva design could not be imported");
+    return notify(error.message || "Canva design could not be imported", { error: true });
   }
   const isCanvaVideo = contentType === "video";
   const post = { id, image: images[0] || mediaUrl, images, assetSource: "canva", canvaUrl: design.editUrl || design.viewUrl, canvaDesignId: design.id, canvaDoctypeName: design.doctypeName || "", canvaDesignTypes: design.designTypes || [], canvaAssetType: isCanvaVideo ? "video" : "image", canvaPageCount: design.pageCount || 0, assetKind: isCanvaVideo ? "video" : "image", cropRatio: "4:5", status: "draft", approval: "feedback", type: contentType === "carousel" ? "CAROUSEL" : isCanvaVideo ? "REEL" : "IMAGE", date: "", time: "", scheduleState: "draft", caption: "", notes: design.title, comments: [], updatedBy: currentUser.name, updatedAt: new Date().toISOString() };
@@ -3102,7 +3112,7 @@ async function addCanvaDesign(design) {
       else posts = replaceAsset(posts, result.data.asset);
       notify("Canva draft added");
     })
-    .catch(error => { posts = posts.filter(item => item.id !== id); renderAll(); notify(error.message || "Canva draft could not be added"); });
+    .catch(error => { posts = posts.filter(item => item.id !== id); renderAll(); notify(error.message || "Canva draft could not be added", { error: true }); });
 }
 $("#addCanvaBtn").onclick = async () => {
   $("#canvaModal").classList.remove("hidden");
@@ -3122,7 +3132,7 @@ $("#backupNowBtn").onclick = async () => {
 $("#importInput").onchange = async event => {
   const [file] = event.target.files;
   if (!file) return;
-  try { await importBackup(file); } catch (error) { notify(error.message); }
+  try { await importBackup(file); } catch (error) { notify(error.message, { error: true }); }
   event.target.value = "";
 };
 $$(".nav").forEach(nav => nav.onclick = () => switchView(nav.dataset.view));
@@ -3176,6 +3186,7 @@ function setupModals() {
 }
 setupModals();
 // --- end modal helpers
+$("#errorToastDismiss").onclick = () => $("#errorToast").classList.add("hidden");
 $("#myTasksTab").onclick = () => { taskTab = "mine"; approvalDetail = null; renderTasks(); };
 $("#teamTasksTab").onclick = () => { taskTab = "team"; approvalDetail = null; renderTasks(); };
 $("#approvalsTab").onclick = () => { taskTab = "approvals"; approvalDetail = null; renderTasks(); };
@@ -3231,10 +3242,10 @@ async function undoActivity(activityId, button = null) {
     notify("Activity undone");
   } catch (error) {
     if (error.status === 409 && error.code === "UNDO_STALE") {
-      notify("This item changed after that action and can no longer be safely undone.");
+      notify("This item changed after that action and can no longer be safely undone.", { error: true });
     } else {
       if (error.planner) setPlanner(error.planner);
-      notify(error.message || "That activity could not be undone");
+      notify(error.message || "That activity could not be undone", { error: true });
     }
     renderActivity();
   } finally {
@@ -3360,7 +3371,7 @@ if ($("#scratchPhotoInput")) {
       }
     } catch (err) {
       if (statusEl) statusEl.textContent = err.message || "Upload failed";
-      notify(err.message || "Photo upload failed");
+      notify(err.message || "Photo upload failed", { error: true });
     } finally {
       event.target.value = "";
     }
@@ -3420,7 +3431,7 @@ async function syncInstagram({silent = false} = {}) {
     if (!silent) notify(`Synced ${data.mediaCount} Instagram posts`);
   } catch (error) {
     if (!silent) {
-      notify(error.message);
+      notify(error.message, { error: true });
       $("#settingsModal").classList.remove("hidden");
     }
   } finally {
@@ -3522,7 +3533,7 @@ $("#saveIdentity").onclick = async () => {
     await loadPlanner();
     renderAll();
     notify("Account updated");
-  } catch (error) { notify(error.message); }
+  } catch (error) { notify(error.message, { error: true }); }
 };
 $("#logoutBtn").onclick = async () => {
   await fetch("/auth/logout", { method: "POST" });
@@ -3531,7 +3542,7 @@ $("#logoutBtn").onclick = async () => {
 $("#saveAccountSettings").onclick = async () => {
   try {
     const passwordField = $("#accountSettingsPassword");
-    if (passwordField.value !== $("#accountSettingsConfirm").value) return notify("The new passwords don't match");
+    if (passwordField.value !== $("#accountSettingsConfirm").value) return notify("The new passwords don't match", { error: true });
     const data = await api("/api/auth/profile", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: $("#accountSettingsName").value.trim(), role: $("#accountSettingsRole").value, password: passwordField.value, currentPassword: $("#accountSettingsCurrentPassword").value, confirmPassword: $("#accountSettingsConfirm").value }) });
     currentUser = data.user;
     saveUser();
@@ -3541,7 +3552,7 @@ $("#saveAccountSettings").onclick = async () => {
     await loadPlanner();
     renderAll();
     notify("User settings saved");
-  } catch (error) { notify(error.message); }
+  } catch (error) { notify(error.message, { error: true }); }
 };
 $("#accountLogoutBtn").onclick = async () => {
   await fetch("/auth/logout", { method: "POST" });
@@ -3664,5 +3675,5 @@ async function init() {
 
 init().catch(error => {
   setPageLoading(false);
-  notify(error.message || "Planner failed to load");
+  notify(error.message || "Planner failed to load", { error: true });
 });
