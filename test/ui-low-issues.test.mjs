@@ -45,3 +45,9 @@ test("the phone editor says scroll, not swipe", () => {
 test("the location badge does not sit on top of the type badge", () => {
   assert.match(css, /\.type-icon:not\(:empty\)~\.location-icon\{right:35px\}/);
 });
+
+test("the icon sheet takes up no space on the page", () => {
+  // The hidden attribute does nothing on SVG, which would leave a 300x150 gap.
+  assert.match(html, /<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg" class="icon-sheet" width="0" height="0" aria-hidden="true">/);
+  assert.match(css, /\.icon-sheet\{position:absolute;overflow:hidden\}/);
+});

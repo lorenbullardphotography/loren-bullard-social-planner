@@ -388,3 +388,6 @@ button:not(.tile-open):active:not(:disabled),.button-link:active,label.primary:a
   body.mobile-menu-open .side{padding-top:max(24px,env(safe-area-inset-top))}
 }
 .type-icon:not(:empty)~.location-icon{right:35px}
+
+/* The sprite only holds symbols; keep it out of the layout. */
+.icon-sheet{position:absolute;overflow:hidden}
