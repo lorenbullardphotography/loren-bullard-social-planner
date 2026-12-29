@@ -2958,8 +2958,14 @@ async function makeThumbnailBlob(file) {
   try { return await Promise.race([work, timeout]); } catch { return null; }
 }
 
+// Phone reels are routinely far larger than photos.
+function assetSizeLimit(file) {
+  return (String(file.type).startsWith("video/") ? 100 : 30) * 1024 * 1024;
+}
+// --- end asset size limit
+const ASSET_SIZE_MESSAGE = "Photos must be 30 MB or smaller and videos 100 MB or smaller";
 async function uploadAssetFile(file) {
-  if (file.size > 30 * 1024 * 1024) throw new Error("Assets must be 30 MB or smaller.");
+  if (file.size > assetSizeLimit(file)) throw new Error(`${ASSET_SIZE_MESSAGE}.`);
   const usage = await getStorageUsage();
   if (usage.configured) {
     if (usage.usedBytes + file.size > usage.limitBytes) {
@@ -2997,9 +3003,9 @@ async function uploadAssetFile(file) {
 
 $("#upload").onchange = async event => {
   const files = [...event.target.files];
-  const oversized = files.filter(file => file.size > 30 * 1024 * 1024);
-  if (oversized.length) notify("Assets over 30 MB were skipped", { error: true });
-  const validFiles = files.filter(file => file.size <= 30 * 1024 * 1024);
+  const oversized = files.filter(file => file.size > assetSizeLimit(file));
+  if (oversized.length) notify(`Skipped files that are too large. ${ASSET_SIZE_MESSAGE}.`, { error: true });
+  const validFiles = files.filter(file => file.size <= assetSizeLimit(file));
   if (!validFiles.length) return event.target.value = "";
   const uploadStatus = $("#uploadStatus");
   const addAssetLabel = $("#addAssetLabel");
@@ -3426,6 +3432,7 @@ async function syncInstagram({silent = false} = {}) {
       body: JSON.stringify({ actor: currentUser })
     });
     setPlanner(data.planner);
+    await refreshActivityFeed();
     renderAll();
     await checkInstagram();
     if (!silent) notify(`Synced ${data.mediaCount} Instagram posts`);
@@ -3651,6 +3658,18 @@ if (query.get("meta") === "error") {
   notify(message);
 }
 
+// Canva sends the browser back with the outcome in the address.
+function showCanvaResult(search) {
+  const params = new URLSearchParams(search);
+  const result = params.get("canva");
+  if (!result) return;
+  history.replaceState({}, "", "/");
+  switchView("settings");
+  if (result === "connected") return notify("Canva connected");
+  if (result === "not-configured") return notify("Canva isn't set up on the planner yet.", { error: true });
+  notify(`Canva didn't connect: ${params.get("message") || "no reason was given"}`, { error: true });
+}
+// --- end canva return
 async function init() {
   setPageLoading(true);
   renderAllSkeletons();
@@ -3658,6 +3677,7 @@ async function init() {
     await loadAccount();
     await loadPlanner();
     renderAll();
+    showCanvaResult(location.search);
   } finally {
     setPageLoading(false);
   }

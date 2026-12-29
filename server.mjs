@@ -1215,6 +1215,31 @@ async function getPlannerWriteService() {
 // credentials, cookies, request bodies, or passwords, none of which this
 // function ever receives in the first place, so there's nothing to
 // accidentally include no matter what a caller passes as `operation`.
+// Once row storage is serving reads, it's the source of truth for everything
+// ordinary saves touch (assets/ideas/settings), including the grid order. The
+// legacy document stops being written to for those, so any response built from
+// it alone would show the planner as it was at migration time. Instagram-synced
+// ("posted") content is the one exception: /api/instagram/sync only ever writes
+// the legacy document, so it is kept from there.
+export function applyRowSnapshot(planner, snapshot) {
+  const legacyPosted = planner.posts.filter(post => post.status === "posted");
+  const legacyPostedIds = new Set(legacyPosted.map(post => post.id));
+  planner.posts = [
+    ...snapshot.posts
+      .filter(post => !legacyPostedIds.has(post.id))
+      .map(post => ({ ...normalizePost(post), gridSortKey: Number(post.gridSortKey) })),
+    ...legacyPosted
+  ];
+  planner.scratch = snapshot.scratch.map(normalizeScratchEntry);
+  if (snapshot.settings) planner.settings = snapshot.settings;
+  return planner;
+}
+
+async function withRowStorage(planner) {
+  const plannerService = await getPlannerReadService();
+  return plannerService ? applyRowSnapshot(planner, await plannerService.readSnapshot()) : planner;
+}
+
 export function buildPlannerDiagnostic({ operation, startedAt, outcome }) {
   return {
     operation: String(operation || "").slice(0, 80),
@@ -1533,31 +1558,7 @@ export async function handleRequest(req, res) {
         ...item,
         reversible: Boolean(item.reversible && rollbackIds.has(item.rollbackId))
       }));
-      // Once row storage is serving reads, it's the source of truth for
-      // everything ordinary saves touch (assets/ideas/settings) — the
-      // legacy document stops being written to the moment row storage
-      // writes activate, so without this it would keep serving whatever
-      // the planner looked like at migration time forever, no matter how
-      // many reorders/edits/creates happened since (only ever patched over
-      // live, in-memory, by that one browser tab's own delta poll — gone
-      // on the next reload). Instagram-synced ("posted") content is the
-      // one exception: /api/instagram/sync only ever writes the legacy
-      // document, never row storage, so it's kept from there — everything
-      // else comes from row storage.
-      const plannerService = await getPlannerReadService();
-      if (plannerService) {
-        const snapshot = await plannerService.readSnapshot();
-        const legacyPosted = planner.posts.filter(post => post.status === "posted");
-        const legacyPostedIds = new Set(legacyPosted.map(post => post.id));
-        planner.posts = [
-          ...snapshot.posts
-            .filter(post => !legacyPostedIds.has(post.id))
-            .map(post => ({ ...normalizePost(post), gridSortKey: Number(post.gridSortKey) })),
-          ...legacyPosted
-        ];
-        planner.scratch = snapshot.scratch.map(normalizeScratchEntry);
-        if (snapshot.settings) planner.settings = snapshot.settings;
-      }
+      await withRowStorage(planner);
       return sendJson(res, 200, planner);
     }
 
@@ -1817,7 +1818,7 @@ export async function handleRequest(req, res) {
         return writePlanner(planner);
       });
       await writeSession({...session, last_synced_at: new Date().toISOString()});
-      return sendJson(res, 200, { profile, mediaCount: media.length, planner: saved });
+      return sendJson(res, 200, { profile, mediaCount: media.length, planner: await withRowStorage(saved) });
     }
 
     if (url.pathname.startsWith("/api/assets/") && req.method === "PATCH") {
